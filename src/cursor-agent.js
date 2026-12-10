@@ -1,13 +1,17 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+
+export class CursorRunInterrupted extends Error {
+  constructor() {
+    super('Cursor run interrupted');
+    this.name = 'CursorRunInterrupted';
+  }
+}
 
 export function createConcurrencyLimit(limit) {
-  if (!Number.isSafeInteger(limit) || limit <= 0) {
-    throw new Error('Cursor process limit must be a positive integer');
-  }
-
+  if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('Cursor process limit must be a positive integer');
   let active = 0;
   const waiting = [];
-
   return function runLimited(operation) {
     return new Promise((resolve, reject) => {
       const run = () => {
@@ -20,7 +24,6 @@ export function createConcurrencyLimit(limit) {
             waiting.shift()?.();
           });
       };
-
       if (active < limit && waiting.length === 0) run();
       else waiting.push(run);
     });
@@ -29,39 +32,16 @@ export function createConcurrencyLimit(limit) {
 
 const limitCursorProcesses = createConcurrencyLimit(4);
 const runningProcesses = new Set();
+const runs = new Map();
 let stopping = false;
 const shutdownGraceMs = 5_000;
 
-function run(command, args, options = {}) {
-  return limitCursorProcesses(() => {
-    if (stopping) throw new Error('Cursor process runner is shutting down');
-
-    return new Promise((resolve, reject) => {
-      const childEnv = { ...process.env };
-      for (const name of Object.keys(childEnv)) {
-        if (name.startsWith('SLACK_')) delete childEnv[name];
-      }
-      const child = spawn(command, args, {
-        cwd: options.cwd,
-        env: childEnv,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        detached: process.platform !== 'win32',
-      });
-      runningProcesses.add(child);
-      let stdout = '';
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk) => { stdout += chunk; });
-      child.once('error', () => {
-        runningProcesses.delete(child);
-        reject(new Error('Cursor CLI could not be started'));
-      });
-      child.once('close', (code) => {
-        runningProcesses.delete(child);
-        if (code !== 0) return reject(new Error('Cursor CLI command failed'));
-        resolve(stdout.trim());
-      });
-    });
-  });
+function childEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  for (const name of Object.keys(env)) {
+    if (name.startsWith('SLACK_')) delete env[name];
+  }
+  return env;
 }
 
 function signalProcess(child, signal) {
@@ -74,43 +54,96 @@ function signalProcess(child, signal) {
   }
 }
 
+function run(command, args, options = {}) {
+  return limitCursorProcesses(() => {
+    if (stopping) throw new Error('Cursor process runner is shutting down');
+    if (options.isCurrent && !options.isCurrent()) throw new CursorRunInterrupted();
+    return new Promise((resolve, reject) => {
+      const child = spawn(command, args, {
+        cwd: options.cwd,
+        env: childEnv(options.env),
+        stdio: ['ignore', 'pipe', 'ignore'],
+        detached: process.platform !== 'win32',
+      });
+      runningProcesses.add(child);
+      const tracked = options.runKey ? { child, interrupted: false } : undefined;
+      if (options.runKey) runs.set(options.runKey, tracked);
+      if (tracked && options.isCurrent && !options.isCurrent()) {
+        tracked.interrupted = true;
+        signalProcess(child, 'SIGTERM');
+      }
+      let stdout = '';
+      const release = () => {
+        runningProcesses.delete(child);
+        if (tracked && runs.get(options.runKey)?.child === child) runs.delete(options.runKey);
+      };
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => { stdout += chunk; });
+      child.once('error', () => {
+        release();
+        reject(tracked?.interrupted ? new CursorRunInterrupted() : new Error('Cursor CLI could not be started'));
+      });
+      child.once('close', (code) => {
+        const interrupted = tracked?.interrupted === true;
+        release();
+        if (interrupted) return reject(new CursorRunInterrupted());
+        if (code !== 0) return reject(new Error('Cursor CLI command failed'));
+        resolve(stdout.trim());
+      });
+    });
+  });
+}
+
 function waitForClose(child) {
   if (!runningProcesses.has(child)) return Promise.resolve();
   return new Promise((resolve) => child.once('close', resolve));
+}
+
+export function interruptRun(runKey) {
+  const run = runs.get(runKey);
+  if (!run) return false;
+  run.interrupted = true;
+  signalProcess(run.child, 'SIGTERM');
+  return true;
 }
 
 export async function stopCursorProcesses() {
   stopping = true;
   const children = [...runningProcesses];
   for (const child of children) signalProcess(child, 'SIGTERM');
-
   let timeout;
   await Promise.race([
     Promise.all(children.map(waitForClose)),
     new Promise((resolve) => { timeout = setTimeout(resolve, shutdownGraceMs); }),
   ]);
   clearTimeout(timeout);
-
   const remaining = [...runningProcesses];
   for (const child of remaining) signalProcess(child, 'SIGKILL');
   await Promise.all(remaining.map(waitForClose));
 }
 
-export async function createChat() {
-  const chatId = await run('cursor', ['agent', 'create-chat']);
-  if (!chatId) throw new Error('Cursor CLI returned no chat ID');
-  return chatId;
+/** @internal */
+export function resetCursorAgentTestState() {
+  stopping = false;
 }
 
-function promptArgs({ chatId, prompt, workspace, model }) {
+export function createChat() {
+  return randomUUID();
+}
+
+function promptArgs({ chatId, prompt, workspace, model, newSession }) {
   return [
     'agent',
-    '--resume', chatId,
+    newSession ? '--session-id' : '--resume',
+    chatId,
     ...(model ? ['--model', model] : []),
-    '-p', prompt,
-    '--trust',
-    '--workspace', workspace,
-    '--output-format', 'stream-json',
+    '-p',
+    prompt,
+    '--always-approve',
+    '--cwd',
+    workspace,
+    '--output-format',
+    'stream-json',
   ];
 }
 
@@ -121,7 +154,6 @@ function assistantMessages(output) {
   } catch {
     throw new Error('Cursor CLI returned invalid stream JSON');
   }
-
   const messages = events
     .filter((event) => event.type === 'assistant' && Array.isArray(event.message?.content))
     .map((event) => event.message.content
@@ -130,16 +162,15 @@ function assistantMessages(output) {
       .join('')
       .trim())
     .filter(Boolean);
-
   if (messages.length === 0) throw new Error('Cursor CLI returned no response');
   return messages;
 }
 
-export async function askAgent({ chatId, prompt, workspace, model }) {
-  const output = await run('cursor', promptArgs({ chatId, prompt, workspace, model }), { cwd: workspace });
+export async function askAgent({ chatId, prompt, workspace, model, newSession = false, runKey, env, isCurrent }) {
+  const output = await run('cursor', promptArgs({ chatId, prompt, workspace, model, newSession }), { cwd: workspace, runKey, env, isCurrent });
   return assistantMessages(output);
 }
 
-export async function initializeChat({ chatId, prompt, workspace, model }) {
-  await run('cursor', promptArgs({ chatId, prompt, workspace, model }), { cwd: workspace });
+export async function initializeChat({ chatId, prompt, workspace, model, newSession = false, runKey, env, isCurrent }) {
+  await run('cursor', promptArgs({ chatId, prompt, workspace, model, newSession }), { cwd: workspace, runKey, env, isCurrent });
 }

@@ -1,24 +1,36 @@
 import assert from 'node:assert/strict';
 import { spawn as spawnProcess } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, watch, writeFile } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { loadConfig } from '../src/config.js';
-import { askAgent, createConcurrencyLimit, createChat, initializeChat, stopCursorProcesses } from '../src/cursor-agent.js';
+import { askAgent, createConcurrencyLimit, CursorRunInterrupted, initializeChat, interruptRun, resetCursorAgentTestState, stopCursorProcesses } from '../src/cursor-agent.js';
 import { formatSlackPrompt } from '../src/slack-prompt.js';
 
 const requiredConfig = {
   SLACK_BOT_TOKEN: 'xoxb-test',
   SLACK_APP_TOKEN: 'xapp-test',
   SLACK_ALLOWED_USER_IDS: 'U123',
-  SLACK_ALLOWED_CHANNEL_ID: 'C123',
+  SLACK_ALLOWED_CHANNEL_IDS: 'C123',
   CURSOR_WORKSPACE: '/tmp',
 };
 
 test('CURSOR_MODEL is optional and trimmed when configured', () => {
   assert.equal(loadConfig(requiredConfig).model, undefined);
   assert.equal(loadConfig({ ...requiredConfig, CURSOR_MODEL: '  composer-2  ' }).model, 'composer-2');
+});
+
+test('SLACK_ALLOWED_CHANNEL_IDS parses comma-separated channel IDs', () => {
+  assert.deepEqual(
+    loadConfig({ ...requiredConfig, SLACK_ALLOWED_CHANNEL_IDS: ' C123, G456 ' }).allowedChannelIds,
+    new Set(['C123', 'G456']),
+  );
+  assert.throws(
+    () => loadConfig({ ...requiredConfig, SLACK_ALLOWED_CHANNEL_IDS: 'C123, invalid' }),
+    /SLACK_ALLOWED_CHANNEL_IDS is invalid/,
+  );
 });
 
 test('CURSOR_SYSTEM_PROMPT is optional and trimmed when configured', () => {
@@ -61,6 +73,10 @@ test('agent prompt includes the Slack sender identity and preserves message ment
   assert.equal(
     formatSlackPrompt({ userId: 'U456', botId: 'B123', botAppId: 'A123', botName: 'Engineering Bot', text: 'hello' }),
     'Slack sender: {"type":"bot","id":"B123","userId":"U456","mention":"<@U456>","appId":"A123","name":"Engineering Bot"}\n\nSlack message:\nhello',
+  );
+  assert.match(
+    formatSlackPrompt({ userId: 'U123', text: 'Hi', scheduleCommand: 'node /bot/schedule-cli.js' }),
+    /node \/bot\/schedule-cli\.js --when '<at timespec>'/,
   );
 });
 
@@ -111,6 +127,10 @@ test('askAgent passes a configured model to the Cursor CLI', async (t) => {
 
   assert.deepEqual(response, ['First entry.', 'Second entry.\n\nStill the second entry.']);
   assert.deepEqual(args.slice(0, 5), ['agent', '--resume', 'chat-id', '--model', 'composer-2']);
+  assert.equal(args.includes('--always-approve'), true);
+  assert.equal(args[args.indexOf('--cwd') + 1], '/tmp');
+  assert.equal(args.includes('--trust'), false);
+  assert.equal(args.includes('--workspace'), false);
   assert.deepEqual(args.slice(-2), ['--output-format', 'stream-json']);
 
   const initializationResult = await initializeChat({
@@ -124,17 +144,32 @@ test('askAgent passes a configured model to the Cursor CLI', async (t) => {
   assert.deepEqual(initializationArgs.slice(0, 5), ['agent', '--resume', 'chat-id', '--model', 'composer-2']);
   assert.equal(initializationArgs[5], '-p');
   assert.equal(initializationArgs[6], 'Set Slack behavior instructions');
+
+  await askAgent({
+    chatId: 'chat-id',
+    prompt: 'first turn',
+    workspace: '/tmp',
+    newSession: true,
+  });
+  const newSessionArgs = JSON.parse(await readFile(argumentPath, 'utf8'));
+  assert.deepEqual(newSessionArgs.slice(0, 3), ['agent', '--session-id', 'chat-id']);
 });
 
 test('shutdown stops bot-owned Cursor processes but leaves unrelated processes alone', async (t) => {
+  resetCursorAgentTestState();
   const directory = await mkdtemp(path.join(os.tmpdir(), 'cursor-slack-shutdown-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const executable = path.join(directory, 'cursor');
   const markerPath = path.join(directory, 'started');
+  const streamEvent = JSON.stringify({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+  });
   await writeFile(executable, [
     '#!/usr/bin/env node',
     "require('node:fs').writeFileSync(process.env.CURSOR_START_MARKER, 'started');",
-    "process.on('SIGTERM', () => { process.stdout.write('test-chat\\n'); process.exit(0); });",
+    `const payload = ${JSON.stringify(`${streamEvent}\n`)};`,
+    "process.on('SIGTERM', () => { process.stdout.write(payload); process.exit(0); });",
     'setInterval(() => {}, 1000);',
     '',
   ].join('\n'));
@@ -153,14 +188,65 @@ test('shutdown stops bot-owned Cursor processes but leaves unrelated processes a
     else process.env.CURSOR_START_MARKER = previousMarker;
   });
 
-  const watcher = watch(directory);
-  const chatPromise = createChat();
-  for await (const event of watcher) {
-    if (String(event.filename) === 'started') break;
+  const agentPromise = askAgent({
+    chatId: 'chat-id',
+    prompt: 'hello',
+    workspace: '/tmp',
+  });
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    try {
+      await access(markerPath);
+      break;
+    } catch {
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+    if (attempt === 499) throw new Error('timed out waiting for cursor process to start');
   }
-
   await stopCursorProcesses();
-  assert.equal(await chatPromise, 'test-chat');
+  assert.deepEqual(await agentPromise, ['done']);
   assert.doesNotThrow(() => process.kill(outsideProcess.pid, 0));
   outsideProcess.kill('SIGTERM');
+});
+
+test('interrupting one thread leaves another thread running', async (t) => {
+  resetCursorAgentTestState();
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'cursor-slack-interrupt-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const executable = path.join(directory, 'cursor');
+  const firstPid = path.join(directory, 'first.pid');
+  const secondPid = path.join(directory, 'second.pid');
+  await writeFile(executable, [
+    '#!/usr/bin/env node',
+    "require('node:fs').writeFileSync(process.env.CURSOR_PID_FILE, String(process.pid));",
+    "process.on('SIGTERM', () => process.exit(0));",
+    'setInterval(() => {}, 1000);',
+    '',
+  ].join('\n'));
+  await chmod(executable, 0o755);
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${directory}${path.delimiter}${previousPath ?? ''}`;
+  t.after(() => {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  });
+  const first = askAgent({ chatId: 'chat-a', prompt: 'a', workspace: '/tmp', runKey: 'thread-a', env: { CURSOR_PID_FILE: firstPid } });
+  const second = askAgent({ chatId: 'chat-b', prompt: 'b', workspace: '/tmp', runKey: 'thread-b', env: { CURSOR_PID_FILE: secondPid } });
+  const waitForPid = async (pidPath) => {
+    for (let attempt = 0; attempt < 500; attempt += 1) {
+      try {
+        return Number(await readFile(pidPath, 'utf8'));
+      } catch {
+        await new Promise((resolve) => { setTimeout(resolve, 10); });
+      }
+    }
+    throw new Error(`timed out waiting for ${pidPath}`);
+  };
+  const firstProcess = await waitForPid(firstPid);
+  const secondProcess = await waitForPid(secondPid);
+  assert.equal(interruptRun('thread-a'), true);
+  await assert.rejects(first, CursorRunInterrupted);
+  assert.doesNotThrow(() => process.kill(secondProcess, 0));
+  await stopCursorProcesses();
+  await assert.rejects(second, /Cursor CLI returned no response/);
+  assert.equal(firstProcess > 0, true);
 });

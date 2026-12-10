@@ -20,7 +20,7 @@ export function loadConfig(env = process.env) {
   const appToken = required(env, 'SLACK_APP_TOKEN');
   const allowedUserIds = idList(env, 'SLACK_ALLOWED_USER_IDS', /^U[A-Z0-9]+$/);
   const allowedBotIds = idList(env, 'SLACK_ALLOWED_BOT_IDS', /^[AB][A-Z0-9]+$/);
-  const allowedChannelId = required(env, 'SLACK_ALLOWED_CHANNEL_ID');
+  const allowedChannelIds = idList(env, 'SLACK_ALLOWED_CHANNEL_IDS', /^[CG][A-Z0-9]+$/);
   const workspace = path.resolve(required(env, 'CURSOR_WORKSPACE'));
   const model = env.CURSOR_MODEL?.trim() || undefined;
   const systemPrompt = env.CURSOR_SYSTEM_PROMPT?.trim() || undefined;
@@ -31,14 +31,14 @@ export function loadConfig(env = process.env) {
   if (allowedUserIds.size === 0 && allowedBotIds.size === 0) {
     throw new Error('SLACK_ALLOWED_USER_IDS or SLACK_ALLOWED_BOT_IDS is required');
   }
-  if (!/^[CG][A-Z0-9]+$/.test(allowedChannelId)) throw new Error('SLACK_ALLOWED_CHANNEL_ID is invalid');
+  if (allowedChannelIds.size === 0) throw new Error('SLACK_ALLOWED_CHANNEL_IDS is required');
 
   return {
     botToken,
     appToken,
     allowedUserIds,
     allowedBotIds,
-    allowedChannelId,
+    allowedChannelIds,
     workspace,
     model,
     systemPrompt,

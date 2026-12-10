@@ -21,14 +21,14 @@ test('rejects state from a different version without migrating it', async (t) =>
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = path.join(directory, 'state.json');
   await writeFile(filePath, JSON.stringify({
-    version: 1,
+    version: 2,
     chats: { thread: 'old-chat' },
-    events: ['old-message'],
+    messages: ['old-message'],
   }));
 
   await assert.rejects(openSessions(filePath), /Slack agent session state is invalid/);
   const state = JSON.parse(await readFile(filePath, 'utf8'));
-  assert.equal(state.version, 1);
+  assert.equal(state.version, 2);
 });
 
 test('keeps only the latest 1,000 message identities', async (t) => {
@@ -36,7 +36,7 @@ test('keeps only the latest 1,000 message identities', async (t) => {
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = path.join(directory, 'state.json');
   const identities = Array.from({ length: 1_001 }, (_, index) => `message-${index}`);
-  await writeFile(filePath, JSON.stringify({ version: 2, chats: {}, messages: identities }));
+  await writeFile(filePath, JSON.stringify({ version: 3, chats: {}, messages: identities, jobs: {} }));
 
   const sessions = await openSessions(filePath);
   assert.equal(sessions.hasMessage('message-0'), false);
