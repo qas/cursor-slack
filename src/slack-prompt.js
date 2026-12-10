@@ -1,7 +1,12 @@
 export function scheduleCommandText(command) {
   return [
-    'To schedule a follow-up in this same Slack thread, run exactly:',
+    'To manage follow-ups in this same Slack thread, run exactly:',
+    `${command} --list`,
     `${command} --when '<at timespec>' --prompt '<what to do when you wake>'`,
+    `${command} --update <job-id> --when '<at timespec>' --prompt '<what to do when you wake>'`,
+    `${command} --cancel <job-id>`,
+    'These commands only see and change follow-ups for this Slack thread. --update can omit --when or --prompt to keep the current value.',
+    'Cancel and update only pending follow-ups. One that is already running stays until it finishes.',
     'at timespec examples: now + 2 hours, 10:00 AM tomorrow.',
     'The process environment authorizes the command. Do not add a thread id or socket.',
   ].join('\n');

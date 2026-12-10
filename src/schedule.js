@@ -41,7 +41,7 @@ export function removeAt(atJobId) {
   });
 }
 
-export function readAtQueue() {
+function readAtOutput() {
   return new Promise((resolve, reject) => {
     const child = spawn('atq', { stdio: ['ignore', 'pipe', 'ignore'] });
     let output = '';
@@ -50,14 +50,27 @@ export function readAtQueue() {
     child.once('error', () => reject(new Error('atq could not be started')));
     child.once('close', (code) => {
       if (code !== 0) return reject(new Error('atq failed'));
-      const ids = new Set();
-      for (const line of output.split('\n')) {
-        const id = line.trim().split(/\s+/)[0];
-        if (/^\d+$/.test(id)) ids.add(id);
-      }
-      resolve(ids);
+      resolve(output);
     });
   });
+}
+
+export async function readAtQueue() {
+  const ids = new Set();
+  for (const line of (await readAtOutput()).split('\n')) {
+    const id = line.trim().split(/\s+/)[0];
+    if (/^\d+$/.test(id)) ids.add(id);
+  }
+  return ids;
+}
+
+export async function readAtTimes() {
+  const times = new Map();
+  for (const line of (await readAtOutput()).split('\n')) {
+    const match = line.match(/^(\d+)\t(.+) [a-z] \S+$/);
+    if (match) times.set(match[1], match[2]);
+  }
+  return times;
 }
 
 async function prepareSocket(socketPath) {
@@ -84,8 +97,30 @@ export function createScheduler({
   submitAtJob = submitAt,
   removeAtJob = removeAt,
   listAtIds = readAtQueue,
+  listAtTimes = readAtTimes,
 }) {
   const tokens = new Map();
+  function contextFor(token) {
+    const context = tokens.get(token);
+    if (!context) throw new Error('schedule token is not active');
+    return context;
+  }
+  function timespecFor(when) {
+    const timespec = typeof when === 'string' ? when.trim().split(/\s+/).filter(Boolean) : [];
+    if (timespec.length === 0 || /[\n\r]/.test(when)) throw new Error('schedule time is invalid');
+    return timespec;
+  }
+  function withoutId(job, changes = {}) {
+    const { id, ...stored } = { ...job, ...changes };
+    return stored;
+  }
+  function ownPending(token, jobId) {
+    const context = contextFor(token);
+    const job = sessions.getJob(jobId);
+    if (!job || job.threadKey !== context.threadKey) throw new Error('schedule job was not found');
+    if (job.status !== 'pending') throw new Error('schedule job is not pending');
+    return job;
+  }
   return {
     registerToken(token, context) {
       tokens.set(token, context);
@@ -94,11 +129,9 @@ export function createScheduler({
       tokens.delete(token);
     },
     async schedule({ token, when, prompt }) {
-      const context = tokens.get(token);
-      if (!context) throw new Error('schedule token is not active');
+      const context = contextFor(token);
       const text = typeof prompt === 'string' ? prompt.trim() : '';
-      const timespec = typeof when === 'string' ? when.trim().split(/\s+/).filter(Boolean) : [];
-      if (timespec.length === 0 || /[\n\r]/.test(when)) throw new Error('schedule time is invalid');
+      const timespec = timespecFor(when);
       if (!text) throw new Error('schedule prompt is required');
       const jobId = randomUUID();
       const command = `${scheduleCommand(execPath, scheduleCli)} --wake ${shellQuote(jobId)} --socket ${shellQuote(socketPath)}`;
@@ -118,6 +151,56 @@ export function createScheduler({
         throw error;
       }
       return { jobId, atTime: atJob.time };
+    },
+    async list(token) {
+      const context = contextFor(token);
+      const times = await listAtTimes();
+      return {
+        jobs: sessions.listJobs()
+          .filter((job) => job.threadKey === context.threadKey && (job.status === 'pending' || job.status === 'firing'))
+          .map((job) => ({
+            jobId: job.id,
+            status: job.status,
+            atTime: times.get(job.atJobId) ?? null,
+            prompt: job.prompt,
+          })),
+      };
+    },
+    async cancel({ token, jobId }) {
+      const job = ownPending(token, jobId);
+      await removeAtJob(job.atJobId);
+      await sessions.cancelJob(job.id);
+      return { jobId: job.id, status: 'cancelled' };
+    },
+    async update({ token, jobId, when, prompt }) {
+      const job = ownPending(token, jobId);
+      const text = typeof prompt === 'string' && prompt.trim() ? prompt.trim() : job.prompt;
+      const changesTime = typeof when === 'string' && when.trim().length > 0;
+      if (!changesTime && text === job.prompt) throw new Error('schedule update needs a time or a prompt');
+      if (!changesTime) {
+        await sessions.saveJob(job.id, withoutId(job, { prompt: text }));
+        return { jobId: job.id, atTime: (await listAtTimes()).get(job.atJobId) ?? null };
+      }
+      const timespec = timespecFor(when);
+      const command = `${scheduleCommand(execPath, scheduleCli)} --wake ${shellQuote(job.id)} --socket ${shellQuote(socketPath)}`;
+      const atJob = await submitAtJob({ timespec, command });
+      const current = sessions.getJob(job.id);
+      if (!current || current.threadKey !== job.threadKey || current.atJobId !== job.atJobId) {
+        await removeAtJob(atJob.id);
+        throw new Error('schedule job was not found');
+      }
+      if (current.status !== 'pending') {
+        await removeAtJob(atJob.id);
+        throw new Error('schedule job is not pending');
+      }
+      try {
+        await sessions.saveJob(job.id, withoutId(current, { prompt: text, atJobId: atJob.id, status: 'pending' }));
+      } catch (error) {
+        await removeAtJob(atJob.id);
+        throw error;
+      }
+      await removeAtJob(current.atJobId);
+      return { jobId: job.id, atTime: atJob.time };
     },
     claim(jobId) {
       return sessions.claimJob(jobId);

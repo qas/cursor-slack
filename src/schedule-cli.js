@@ -7,6 +7,9 @@ const { values } = parseArgs({
     prompt: { type: 'string' },
     wake: { type: 'string' },
     socket: { type: 'string' },
+    list: { type: 'boolean' },
+    cancel: { type: 'string' },
+    update: { type: 'string' },
   },
 });
 
@@ -16,17 +19,27 @@ if (!socketPath) {
   process.exit(1);
 }
 
+const token = process.env.CURSOR_SCHEDULE_TOKEN;
 const request = values.wake
   ? { type: 'wake', jobId: values.wake }
-  : {
-    type: 'schedule',
-    token: process.env.CURSOR_SCHEDULE_TOKEN,
-    when: values.when,
-    prompt: values.prompt,
-  };
+  : values.list
+    ? { type: 'list', token }
+    : values.cancel
+      ? { type: 'cancel', token, jobId: values.cancel }
+      : values.update
+        ? { type: 'update', token, jobId: values.update, when: values.when, prompt: values.prompt }
+        : { type: 'schedule', token, when: values.when, prompt: values.prompt };
 
-if (!values.wake && (!request.token || !request.when || !request.prompt)) {
-  process.stderr.write('when, prompt, and schedule token are required\n');
+if (!values.wake && !token) {
+  process.stderr.write('schedule token is required\n');
+  process.exit(1);
+}
+if (request.type === 'schedule' && (!request.when || !request.prompt)) {
+  process.stderr.write('when and prompt are required\n');
+  process.exit(1);
+}
+if (request.type === 'update' && !request.when && !request.prompt) {
+  process.stderr.write('a time or a prompt is required\n');
   process.exit(1);
 }
 
@@ -55,6 +68,15 @@ socket.on('close', () => {
     process.stderr.write(`${parsed.error ?? 'schedule failed'}\n`);
     process.exit(1);
   }
-  if (parsed.jobId) process.stdout.write(`Scheduled ${parsed.jobId} at ${parsed.atTime}\n`);
+  if (Array.isArray(parsed.jobs)) {
+    if (parsed.jobs.length === 0) process.stdout.write('No follow-ups.\n');
+    else {
+      for (const job of parsed.jobs) {
+        process.stdout.write(`${job.jobId} ${job.status} at ${job.atTime ?? 'unknown'}\n${job.prompt}\n`);
+      }
+    }
+  } else if (parsed.status === 'cancelled') process.stdout.write(`Cancelled ${parsed.jobId}\n`);
+  else if (parsed.jobId && parsed.atTime) process.stdout.write(`Scheduled ${parsed.jobId} at ${parsed.atTime}\n`);
+  else if (parsed.jobId) process.stdout.write(`Updated ${parsed.jobId}\n`);
   process.exit(0);
 });

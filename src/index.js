@@ -226,6 +226,9 @@ function handoff(job) {
 
 const scheduleServer = await listenForSchedule(socketPath, async (message) => {
   if (message?.type === 'schedule') return scheduler.schedule(message);
+  if (message?.type === 'list') return scheduler.list(message.token);
+  if (message?.type === 'cancel') return scheduler.cancel(message);
+  if (message?.type === 'update') return scheduler.update(message);
   if (message?.type === 'wake') {
     const job = await scheduler.claim(message.jobId);
     if (!job) return { skipped: true };

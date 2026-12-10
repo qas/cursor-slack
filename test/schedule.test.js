@@ -45,6 +45,44 @@ test('schedules stay on the thread that requested them', async (t) => {
   assert.deepEqual(await scheduler.recover(), []);
 });
 
+test('a thread can list, update, and cancel only its own follow-ups', async (t) => {
+  const { sessions } = await tempSessions(t);
+  let nextId = 0;
+  const removed = [];
+  const scheduler = createScheduler({
+    sessions,
+    scheduleCli: '/bot/schedule-cli.js',
+    socketPath: '/tmp/wake.sock',
+    execPath: '/usr/bin/node',
+    submitAtJob: async () => {
+      nextId += 1;
+      return { id: String(nextId), time: `time-${nextId}` };
+    },
+    removeAtJob: async (id) => { removed.push(id); },
+    listAtTimes: async () => new Map([['1', 'time-1'], ['3', 'time-3']]),
+  });
+  scheduler.registerToken('token-a', { threadKey: 'thread-a', channel: 'C1', threadTs: '1', chatId: 'chat-a' });
+  scheduler.registerToken('token-b', { threadKey: 'thread-b', channel: 'C2', threadTs: '2', chatId: 'chat-b' });
+  const created = await scheduler.schedule({ token: 'token-a', when: 'now + 1 hour', prompt: 'check A' });
+  await scheduler.schedule({ token: 'token-b', when: 'tomorrow 9am', prompt: 'check B' });
+  const listed = await scheduler.list('token-a');
+  assert.deepEqual(listed.jobs, [{ jobId: created.jobId, status: 'pending', atTime: 'time-1', prompt: 'check A' }]);
+  await assert.rejects(() => scheduler.cancel({ token: 'token-a', jobId: sessions.listJobs().find((job) => job.threadKey === 'thread-b').id }), /schedule job was not found/);
+  const updated = await scheduler.update({ token: 'token-a', jobId: created.jobId, prompt: 'check A later' });
+  assert.equal(updated.jobId, created.jobId);
+  assert.equal(sessions.getJob(created.jobId).prompt, 'check A later');
+  assert.equal(sessions.getJob(created.jobId).atJobId, '1');
+  const moved = await scheduler.update({ token: 'token-a', jobId: created.jobId, when: 'now + 2 hours' });
+  assert.equal(moved.atTime, 'time-3');
+  assert.equal(sessions.getJob(created.jobId).atJobId, '3');
+  assert.deepEqual(removed, ['1']);
+  await scheduler.cancel({ token: 'token-a', jobId: created.jobId });
+  assert.equal(sessions.getJob(created.jobId).status, 'cancelled');
+  assert.deepEqual((await scheduler.list('token-a')).jobs, []);
+  assert.equal(sessions.listJobs().find((job) => job.threadKey === 'thread-b').status, 'pending');
+  await assert.rejects(() => scheduler.update({ token: 'token-a', jobId: created.jobId, prompt: 'again' }), /schedule job is not pending/);
+});
+
 test('a failed save removes the at job', async () => {
   const removed = [];
   const scheduler = createScheduler({
@@ -93,10 +131,14 @@ test('the schedule command reaches the bot for the active token only', async (t)
     socketPath,
     submitAtJob: async () => ({ id: '4', time: 'noon' }),
     listAtIds: async () => new Set(['4']),
+    listAtTimes: async () => new Map([['4', 'noon']]),
   });
   scheduler.registerToken('token-a', { threadKey: 'thread-a', channel: 'C1', threadTs: '1', chatId: 'chat-a' });
   const server = await listenForSchedule(socketPath, async (message) => {
     if (message?.type === 'schedule') return scheduler.schedule(message);
+    if (message?.type === 'list') return scheduler.list(message.token);
+    if (message?.type === 'cancel') return scheduler.cancel(message);
+    if (message?.type === 'update') return scheduler.update(message);
     if (message?.type === 'wake') {
       const job = await scheduler.claim(message.jobId);
       return job ? { accepted: true } : { skipped: true };
@@ -123,6 +165,18 @@ test('the schedule command reaches the bot for the active token only', async (t)
   assert.equal(scheduled.code, 0);
   assert.match(scheduled.stdout, /^Scheduled .+ at noon\n$/);
   assert.equal(sessions.listJobs()[0].threadKey, 'thread-a');
+  const listed = await runCli(['--list'], {
+    CURSOR_SCHEDULE_SOCKET: socketPath,
+    CURSOR_SCHEDULE_TOKEN: 'token-a',
+  });
+  assert.equal(listed.code, 0);
+  assert.match(listed.stdout, /pending at noon\nping A\n$/);
+  const cancelled = await runCli(['--cancel', sessions.listJobs()[0].id], {
+    CURSOR_SCHEDULE_SOCKET: socketPath,
+    CURSOR_SCHEDULE_TOKEN: 'token-a',
+  });
+  assert.equal(cancelled.code, 0);
+  assert.match(cancelled.stdout, /^Cancelled /);
   const rejected = await runCli(['--when', 'now + 1 minute', '--prompt', 'ping B'], {
     CURSOR_SCHEDULE_SOCKET: socketPath,
     CURSOR_SCHEDULE_TOKEN: 'expired',

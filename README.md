@@ -1,20 +1,20 @@
 # Cursor Agent for Slack
 
-A self-hosted Slack bot that connects approved Slack users and bots to Cursor Agent running on the same machine. It uses Slack Bolt for JavaScript in Socket Mode and the Cursor Agent CLI; it does not use Cursor's private wire protocol.
+Cursor Agent for Slack is a self-hosted bot that runs [Cursor Agent](https://docs.cursor.com/en/cli/overview) for approved people in one Slack workspace. It uses [Slack Bolt](https://docs.slack.dev/tools/bolt-js/) in Socket Mode and the Cursor Agent CLI on the same machine. It does not use Cursor's private wire protocol.
 
-Channel messages trigger the bot when they mention it or contain the phrase “Cursor Agent,” including in threads. Direct messages start or continue a chat without requiring a mention. Each channel thread or DM has a resumable Cursor chat. The bot runs at most four Cursor CLI processes concurrently.
+This is a local integration for one workspace. It is not a hosted Slack app, and it does not serve more than one workspace. The CLI uses the credentials of the local account and the project you configure. Install the bot only in a project you trust, and keep the sender and channel allowlists narrow.
 
-This is a local, single-workspace integration, not a hosted Slack app or a multi-workspace service. The Cursor CLI runs with the local account's credentials and access to the configured project. Only install it in a workspace you trust, and use narrow sender and channel allowlists.
+## Before you begin
 
-## Requirements
+You need:
 
-- Node.js 24 or newer and npm.
+- Node.js 24 or newer, and npm.
 - A Slack workspace where you can create and install an app.
-- Cursor Agent CLI installed, authenticated, and available as `cursor` with the `agent` subcommand. Each new Slack thread or DM mints a session id and passes `cursor agent --session-id` on the first headless turn, then continues with `cursor agent --resume`. See Cursor's [CLI installation](https://docs.cursor.com/en/cli/installation) and [authentication](https://docs.cursor.com/en/cli/reference/authentication) guides.
+- The Cursor Agent CLI, installed and authenticated, available as `cursor` with the `agent` subcommand.
 - `at` and a running `atd`. The bot registers follow-ups with `at`.
 - A local project directory for Cursor Agent to work in.
 
-On macOS, Linux, or WSL, Cursor's documented installer is:
+On macOS, Linux, or WSL, install and authenticate the CLI:
 
 ```bash
 curl https://cursor.com/install -fsS | bash
@@ -22,24 +22,26 @@ cursor agent login
 cursor agent status
 ```
 
-Complete the browser login and confirm `cursor agent status` reports an authenticated account before starting this bot.
+Finish the browser login. Before you start the bot, confirm that `cursor agent status` reports an authenticated account.
 
-## Create and configure the Slack app
+For the CLI requirements, see [Install Cursor CLI](https://docs.cursor.com/en/cli/installation) and [Authenticate Cursor CLI](https://docs.cursor.com/en/cli/reference/authentication).
 
-The Slack CLI is not required to run this bot; create and configure the app in Slack's app dashboard using the manifest below.
+## Create the Slack app
 
-1. In Slack's app dashboard, create an app from [`manifest.json`](./manifest.json) and select your workspace. The manifest enables Socket Mode, the writable App Home Messages tab, the required bot scopes, and the message events.
-2. Under **Basic Information → App-Level Tokens**, create an app-level token with the single scope `connections:write`. Save its `xapp-…` value as `SLACK_APP_TOKEN`.
-3. Under **OAuth & Permissions**, install the app to the workspace and copy its **Bot User OAuth Token** (`xoxb-…`) as `SLACK_BOT_TOKEN`. Reinstall after changing requested scopes.
-4. Under **App Home → Messages Tab**, enable the Messages tab and **Allow users to send Slash commands and messages from the messages tab**. The manifest sets `messages_tab_read_only_enabled` to `false`.
-5. Invite the bot to the channel it should listen in, for example with `/invite @Cursor Agent`.
-6. If you want the Cursor app icon, upload [`assets/cursor-app-icon.png`](./assets/cursor-app-icon.png) separately in the app settings. Slack does not include the icon in the manifest. The image is from [Cursor's official brand assets](https://cursor.com/brand).
+Create and configure the app in the [Slack app dashboard](https://api.slack.com/apps). The Slack CLI is not required.
 
-The manifest requests `app_mentions:read`, `channels:history`, `groups:history`, `chat:write`, `reactions:write`, and `im:history`. It subscribes to `app_mention`, `message.channels`, `message.groups`, and `message.im`. Slack requires `im:history` to receive [`message.im`](https://docs.slack.dev/reference/events/message.im/).
+1. Create an app from [`manifest.json`](./manifest.json) and select your workspace. The manifest turns on Socket Mode, a writable App Home Messages tab, the bot scopes, and the message events.
+2. Go to **Basic Information > App-Level Tokens**. Create an app-level token with the `connections:write` scope. Save the `xapp-` value as `SLACK_APP_TOKEN`.
+3. Go to **OAuth & Permissions**. Install the app to the workspace and copy the **Bot User OAuth Token** (`xoxb-`) as `SLACK_BOT_TOKEN`. If you change scopes later, reinstall the app.
+4. Go to **App Home > Messages Tab**. Turn on the Messages tab and **Allow users to send Slash commands and messages from the messages tab**. The manifest sets `messages_tab_read_only_enabled` to `false`.
+5. Invite the bot to each channel it should listen in. For example, run `/invite @Cursor Agent`.
+6. To use the Cursor app icon, upload [`assets/cursor-app-icon.png`](./assets/cursor-app-icon.png) in the app settings. Slack does not accept the icon in the manifest. The image comes from [Cursor brand assets](https://cursor.com/brand).
 
-## Configure and run
+The manifest requests `app_mentions:read`, `channels:history`, `groups:history`, `chat:write`, `reactions:write`, and `im:history`. It subscribes to `app_mention`, `message.channels`, `message.groups`, and `message.im`. Slack requires `im:history` to deliver [`message.im`](https://docs.slack.dev/reference/events/message.im/) events.
 
-Set `BOT_DIR` to this checkout. Run the commands below from the root of the project you want Cursor Agent to work in; that makes `$PWD` the target workspace. If you want it to work in another project, set `CURSOR_WORKSPACE` to that project's absolute path instead.
+## Configure the bot
+
+Set `BOT_DIR` to this checkout. Run the commands from the root of the project you want Cursor Agent to work in. That directory becomes the workspace. To use a different project, set `CURSOR_WORKSPACE` to that project's absolute path.
 
 ```bash
 export BOT_DIR="/path/to/cursor-slack"
@@ -47,37 +49,55 @@ export CURSOR_WORKSPACE="$PWD"
 cp "$BOT_DIR/.env.example" "$BOT_DIR/.env"
 ```
 
-Fill in the values in `$BOT_DIR/.env`:
+Edit `$BOT_DIR/.env`. Keep the file private. `.gitignore` excludes it.
 
-- `SLACK_BOT_TOKEN`: the workspace bot token (`xoxb-…`).
-- `SLACK_APP_TOKEN`: the app-level Socket Mode token (`xapp-…`).
-- `SLACK_ALLOWED_USER_IDS`: approved Slack user IDs, separated by commas. Optional if bot IDs are configured.
-- `SLACK_ALLOWED_BOT_IDS`: approved Slack bot IDs (`B…`) and/or Slack app IDs (`A…`), separated by commas. App IDs are matched against the sender's `bot_profile.app_id`. Optional if user IDs are configured.
-- `SLACK_ALLOWED_CHANNEL_IDS`: channel IDs the bot may process, separated by commas.
-- `CURSOR_MODEL`: optional model ID passed to `cursor agent --model` for each reply. Leave blank to use the Cursor CLI account's default model. Run `cursor agent models` to list available models.
-- `CURSOR_SYSTEM_PROMPT`: optional instructions sent as the first prompt in each new Cursor chat. The bot ignores that setup turn's response; later Slack messages continue in the same chat.
+| Variable | Required | Description |
+| --- | --- | --- |
+| `SLACK_BOT_TOKEN` | Yes | Workspace bot token (`xoxb-`). |
+| `SLACK_APP_TOKEN` | Yes | App-level Socket Mode token (`xapp-`). |
+| `SLACK_ALLOWED_USER_IDS` | One of the sender lists | Comma-separated Slack user IDs. |
+| `SLACK_ALLOWED_BOT_IDS` | One of the sender lists | Comma-separated bot IDs (`B`) and app IDs (`A`). App IDs match the sender's `bot_profile.app_id`. |
+| `SLACK_ALLOWED_CHANNEL_IDS` | Yes | Comma-separated channel IDs the bot may process. |
+| `CURSOR_MODEL` | No | Model ID passed to `cursor agent --model`. Leave it blank to use the CLI account default. List models with `cursor agent models`. |
+| `CURSOR_SYSTEM_PROMPT` | No | Instructions sent as the first prompt of each new chat. The bot ignores that turn's reply. Later Slack messages continue the same chat. |
 
-At least one of the user or bot allowlists must contain an ID. The bot ignores messages from senders outside these lists and messages outside the configured channels or a DM with the bot. Keep `.env` private; it is excluded by `.gitignore`.
+Set at least one ID in `SLACK_ALLOWED_USER_IDS` or `SLACK_ALLOWED_BOT_IDS`. The bot ignores every other sender. It also ignores channels that are not listed, except for a direct message with the bot.
 
-Then install the Node dependency and start the bot:
+`SLACK_AGENT_STATE_PATH` is optional. Set it to change the state file. The default is `state/conversations.json` in this checkout. `npm start` loads `$BOT_DIR/.env`.
+
+## Run the bot
 
 ```bash
 npm --prefix "$BOT_DIR" install
 npm --prefix "$BOT_DIR" start
 ```
 
-The bot runs in the foreground; stop it with Ctrl+C. `npm start` loads `$BOT_DIR/.env`. `SLACK_AGENT_STATE_PATH` optionally changes the local state file; the default is `state/conversations.json` under this checkout.
+The bot runs in the foreground. Stop it with Ctrl+C.
 
-To try it, DM the bot, mention it in a configured channel, or include “Cursor Agent” in a channel message. The prompt includes the sender's Slack ID and preserves incoming Slack user mentions so Cursor can use their IDs in replies; valid mention tokens in Cursor replies are passed through to Slack. Each distinct Cursor assistant text entry is posted as a separate Slack message after the CLI run finishes; line breaks within an entry stay in that message. Common Markdown formatting is converted to Slack `mrkdwn`, including emphasis, headings, links, lists, code, and tables. The bot adds an hourglass reaction while working, then a success or failure reaction.
+To try it, send the bot a direct message, mention it in a configured channel, or include `Cursor Agent` in a channel message.
 
-Each Slack thread has its own Cursor chat, and many threads can run at the same time, up to four Cursor processes. A direct message channel is one conversation. A new message in a thread that is already running kills that thread's Cursor process and continues the same chat with the new message. Other threads keep running. A message that is only a halt — stop, cancel, abort, halt, or never mind, with or without a mention — kills that thread's run, cancels that thread's scheduled follow-ups, and replies "Stopped." A halt that includes a new instruction is a new message, so it interrupts and continues.
+## Conversations
 
-The agent schedules a follow-up by running this bot's `schedule-cli.js` with an `at` timespec and the instruction for the wake-up. The command talks only to this process. This process records the job against that same thread and registers `at`. When the job runs, the bot continues that thread's chat. "Stopped" cancels pending jobs for that thread.
+Each channel thread has its own Cursor chat. A direct-message channel is one conversation. Many threads can run at the same time, up to four Cursor processes.
 
-## Permissions and execution
+The first turn in a chat runs `cursor agent --session-id`. Later turns run `cursor agent --resume`.
 
-The allowlists are checked before a message can start or continue a Cursor chat. Slack still delivers subscribed message events to this bot process, but unauthorized senders and channels are ignored.
+A new message in a thread that is already running stops that thread's Cursor process and continues the same chat with the new message. Other threads keep running.
 
-Cursor Agent runs with `--cwd` set to the workspace and `--always-approve`, so commands the agent chooses run without an interactive approval prompt. Do not expose the bot to untrusted users or run it against a project you do not intend Cursor Agent to access.
+A message that is only a halt stops that thread. The halt words are `stop`, `cancel`, `abort`, `halt`, and `never mind`, with or without a mention. The bot cancels that thread's pending follow-ups and replies `Stopped.` A halt that also contains a new instruction is a new message: the bot interrupts the current run and continues.
 
-The local state file stores Slack-to-Cursor chat mappings, schedule jobs, and the 1,000 most recent processed message identities. Slack message text is not stored. A schedule job stores its follow-up instruction until the job finishes or is cancelled. The bot terminates Cursor CLI process groups it started when shutting down; saved chat mappings remain available for later resumption. Keep the state private and out of version control.
+The prompt includes the sender's Slack user ID and preserves incoming user mentions, so Cursor can reuse those IDs. Valid mention tokens in Cursor replies pass through to Slack. After the CLI run finishes, each distinct assistant text entry is posted as its own Slack message. Line breaks inside an entry stay in that message. Common Markdown becomes Slack `mrkdwn`, including emphasis, headings, links, lists, code, and tables. The bot adds an hourglass reaction while it works, then a success or failure reaction.
+
+## Follow-ups
+
+The agent manages follow-ups for the Slack thread it is running in by running this bot's `schedule-cli.js`. The command talks only to this process. List, create, update, and cancel apply only to that thread.
+
+The bot stores the instruction and registers the job with `at`. The instruction is not placed on the `at` command line. When the job runs, the bot resumes that thread's chat and sends the stored instruction. Update and cancel apply to pending follow-ups. A follow-up that has already started runs until it finishes. A `Stopped.` message cancels the pending follow-ups for that thread.
+
+## Access and stored data
+
+The bot checks the allowlists before a message can start or continue a Cursor chat. Slack still delivers subscribed events to the process. Senders and channels that are not allowed are ignored.
+
+Cursor Agent runs with `--cwd` set to the workspace and with `--always-approve`. Commands the agent chooses run without an approval prompt. Do not expose the bot to untrusted users. Do not point it at a project you do not want Cursor Agent to read or change.
+
+The state file stores Slack-to-Cursor chat mappings, follow-up jobs, and the 1,000 most recent processed message identities. It does not store Slack message text. A follow-up job keeps its instruction until the job finishes or is cancelled. On shutdown, the bot stops the Cursor process groups it started. Saved chat mappings stay on disk so a later message can resume the chat. Keep the state file private and out of version control.
