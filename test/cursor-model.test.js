@@ -76,7 +76,7 @@ test('agent prompt includes the Slack sender identity and preserves message ment
   );
   assert.match(
     formatSlackPrompt({ userId: 'U123', text: 'Hi', scheduleCommand: 'node /bot/schedule-cli.js' }),
-    /node \/bot\/schedule-cli\.js --when '<at timespec>'/,
+    /Current local time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\n[\s\S]*node \/bot\/schedule-cli\.js --at '<ISO-8601 with offset>'/,
   );
 });
 

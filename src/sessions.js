@@ -16,10 +16,10 @@ function validJob(job) {
     && (job.threadTs === null || typeof job.threadTs === 'string')
     && typeof job.chatId === 'string'
     && typeof job.prompt === 'string'
-    && typeof job.atJobId === 'string'
+    && Number.isFinite(job.nextAt)
+    && job.atJobId === undefined
     && JOB_STATUSES.has(job.status)
-    && (job.cron === undefined || (typeof job.cron === 'string' && job.cron.length > 0 && Number.isFinite(job.nextAt)))
-    && (job.nextAt === undefined || Number.isFinite(job.nextAt));
+    && (job.cron === undefined || (typeof job.cron === 'string' && job.cron.length > 0));
 }
 
 function validState(value) {

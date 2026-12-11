@@ -11,7 +11,6 @@ You need:
 - Node.js 24 or newer, and npm.
 - A Slack workspace where you can create and install an app.
 - The Cursor Agent CLI, installed and authenticated, available as `cursor` with the `agent` subcommand.
-- `at` and a running `atd`. The bot registers one-shot follow-ups with `at`. Repeating follow-ups stay inside this process.
 - A local project directory for Cursor Agent to work in.
 
 On macOS, Linux, or WSL, install and authenticate the CLI:
@@ -92,9 +91,9 @@ The prompt includes the sender's Slack user ID and preserves incoming user menti
 
 The agent manages follow-ups for the Slack thread it is running in by running this bot's `schedule-cli.js`. The command talks only to this process. List, create, update, and cancel apply only to that thread.
 
-`--when` registers a one-shot job with `at`. The instruction stays in the bot's state file, not on the `at` command line. `--cron` stores a crontab expression and repeats in this process until the job is cancelled. The clock is the machine's local time. Examples are `0 9 * * 1` and `@daily`. Pass a time or a cron expression, not both.
+`--at` stores an absolute time and runs once. The timestamp needs a numeric offset or `Z`, for example `2026-12-11T09:00:00-05:00`. `--cron` stores a crontab expression and repeats until cancelled. The cron clock is the machine's local time. Examples are `0 9 * * 1` and `@daily`. Pass a time or a cron expression, not both. The prompt gives the agent the current local time so it can choose the timestamp.
 
-When a job is due, the bot resumes that thread's chat and sends the stored instruction. If the bot was down for a repeating job, it runs the missed occurrence once at startup and then arms the next one. Update and cancel apply to pending follow-ups. A follow-up that has already started runs until it finishes. A `Stopped.` message cancels that thread's pending follow-ups, including repeats.
+The bot waits in this process. When a job is due, it resumes that thread's chat and sends the stored instruction. If the bot was down, it runs each missed follow-up once at startup. A missed repeat then arms its next occurrence. A missed one-shot finishes. Update and cancel apply to pending follow-ups. A follow-up that has already started runs until it finishes. A `Stopped.` message cancels that thread's pending follow-ups.
 
 ## Access and stored data
 

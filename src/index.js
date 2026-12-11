@@ -18,7 +18,7 @@ const botDir = path.dirname(fileURLToPath(import.meta.url));
 const scheduleCli = path.join(botDir, 'schedule-cli.js');
 const scheduleInvocation = scheduleCommand(process.execPath, scheduleCli);
 const socketPath = path.join(path.dirname(config.statePath), 'wake.sock');
-const scheduler = createScheduler({ sessions, scheduleCli, socketPath });
+const scheduler = createScheduler({ sessions });
 const turns = createTurns();
 const app = new App({
   token: config.botToken,
@@ -229,12 +229,6 @@ const scheduleServer = await listenForSchedule(socketPath, async (message) => {
   if (message?.type === 'list') return scheduler.list(message.token);
   if (message?.type === 'cancel') return scheduler.cancel(message);
   if (message?.type === 'update') return scheduler.update(message);
-  if (message?.type === 'wake') {
-    const job = await scheduler.claim(message.jobId);
-    if (!job) return { skipped: true };
-    handoff(job);
-    return { accepted: true };
-  }
   throw new Error('schedule request is invalid');
 });
 try {
