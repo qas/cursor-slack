@@ -11,7 +11,7 @@ You need:
 - Node.js 24 or newer, and npm.
 - A Slack workspace where you can create and install an app.
 - The Cursor Agent CLI, installed and authenticated, available as `cursor` with the `agent` subcommand.
-- `at` and a running `atd`. The bot registers follow-ups with `at`.
+- `at` and a running `atd`. The bot registers one-shot follow-ups with `at`. Repeating follow-ups stay inside this process.
 - A local project directory for Cursor Agent to work in.
 
 On macOS, Linux, or WSL, install and authenticate the CLI:
@@ -92,7 +92,9 @@ The prompt includes the sender's Slack user ID and preserves incoming user menti
 
 The agent manages follow-ups for the Slack thread it is running in by running this bot's `schedule-cli.js`. The command talks only to this process. List, create, update, and cancel apply only to that thread.
 
-The bot stores the instruction and registers the job with `at`. The instruction is not placed on the `at` command line. When the job runs, the bot resumes that thread's chat and sends the stored instruction. Update and cancel apply to pending follow-ups. A follow-up that has already started runs until it finishes. A `Stopped.` message cancels the pending follow-ups for that thread.
+`--when` registers a one-shot job with `at`. The instruction stays in the bot's state file, not on the `at` command line. `--cron` stores a crontab expression and repeats in this process until the job is cancelled. The clock is the machine's local time. Examples are `0 9 * * 1` and `@daily`. Pass a time or a cron expression, not both.
+
+When a job is due, the bot resumes that thread's chat and sends the stored instruction. If the bot was down for a repeating job, it runs the missed occurrence once at startup and then arms the next one. Update and cancel apply to pending follow-ups. A follow-up that has already started runs until it finishes. A `Stopped.` message cancels that thread's pending follow-ups, including repeats.
 
 ## Access and stored data
 

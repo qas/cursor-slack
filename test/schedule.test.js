@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createScheduler, listenForSchedule } from '../src/schedule.js';
+import { createScheduler, listenForSchedule, nextCronTime } from '../src/schedule.js';
 import { openSessions } from '../src/sessions.js';
 
 async function tempSessions(t) {
@@ -66,7 +66,7 @@ test('a thread can list, update, and cancel only its own follow-ups', async (t) 
   const created = await scheduler.schedule({ token: 'token-a', when: 'now + 1 hour', prompt: 'check A' });
   await scheduler.schedule({ token: 'token-b', when: 'tomorrow 9am', prompt: 'check B' });
   const listed = await scheduler.list('token-a');
-  assert.deepEqual(listed.jobs, [{ jobId: created.jobId, status: 'pending', atTime: 'time-1', prompt: 'check A' }]);
+  assert.deepEqual(listed.jobs, [{ jobId: created.jobId, status: 'pending', atTime: 'time-1', cron: null, nextAt: null, prompt: 'check A' }]);
   await assert.rejects(() => scheduler.cancel({ token: 'token-a', jobId: sessions.listJobs().find((job) => job.threadKey === 'thread-b').id }), /schedule job was not found/);
   const updated = await scheduler.update({ token: 'token-a', jobId: created.jobId, prompt: 'check A later' });
   assert.equal(updated.jobId, created.jobId);
@@ -81,6 +81,108 @@ test('a thread can list, update, and cancel only its own follow-ups', async (t) 
   assert.deepEqual((await scheduler.list('token-a')).jobs, []);
   assert.equal(sessions.listJobs().find((job) => job.threadKey === 'thread-b').status, 'pending');
   await assert.rejects(() => scheduler.update({ token: 'token-a', jobId: created.jobId, prompt: 'again' }), /schedule job is not pending/);
+});
+
+test('next cron time is the following occurrence', () => {
+  const from = Date.parse('2026-12-10T15:00:00Z');
+  assert.deepEqual(nextCronTime('0  9 * * 1', from, 'UTC'), {
+    cron: '0 9 * * 1',
+    nextAt: Date.parse('2026-12-14T09:00:00Z'),
+  });
+  assert.equal(nextCronTime('@daily', from, 'UTC').nextAt, Date.parse('2026-12-11T00:00:00Z'));
+  assert.equal(nextCronTime('0 9 * * THU', from, 'UTC').nextAt, Date.parse('2026-12-17T09:00:00Z'));
+  assert.throws(() => nextCronTime('not a cron', from, 'UTC'), /cron schedule is invalid/);
+  assert.throws(() => nextCronTime('H * * * *', from, 'UTC'), /cron schedule is invalid/);
+});
+
+test('a repeating follow-up stays on its thread and runs a missed tick once', async (t) => {
+  const { directory, sessions } = await tempSessions(t);
+  let clock = Date.parse('2026-12-10T15:00:00Z');
+  let timerId = 0;
+  const timers = [];
+  const delivered = [];
+  const scheduler = createScheduler({
+    sessions,
+    scheduleCli: '/bot/schedule-cli.js',
+    socketPath: '/tmp/wake.sock',
+    now: () => clock,
+    scheduleTimer: (fn, ms) => {
+      timerId += 1;
+      timers.push({ id: timerId, fn, ms });
+      return timerId;
+    },
+    clearTimer: (id) => {
+      const index = timers.findIndex((timer) => timer.id === id);
+      if (index >= 0) timers.splice(index, 1);
+    },
+    submitAtJob: async () => ({ id: '8', time: 'noon' }),
+    removeAtJob: async () => {},
+    listAtTimes: async () => new Map(),
+    listAtIds: async () => new Set(),
+  });
+  scheduler.registerToken('token-a', { threadKey: 'thread-a', channel: 'C1', threadTs: '1', chatId: 'chat-a' });
+  scheduler.registerToken('token-b', { threadKey: 'thread-b', channel: 'C2', threadTs: '2', chatId: 'chat-b' });
+  const created = await scheduler.schedule({ token: 'token-a', cron: '0 9 * * 1', prompt: 'weekly A' });
+  assert.equal(created.nextAt, nextCronTime('0 9 * * 1', Date.parse('2026-12-10T15:00:00Z')).nextAt);
+  assert.equal(sessions.getJob(created.jobId).atJobId, '');
+  await assert.rejects(() => scheduler.schedule({ token: 'token-a', cron: 'nope', prompt: 'no' }), /cron schedule is invalid/);
+  await assert.rejects(() => scheduler.schedule({ token: 'token-a', when: 'tomorrow', cron: '@daily', prompt: 'both' }), /schedule one time or one cron/);
+  const other = await scheduler.schedule({ token: 'token-b', cron: '0 0 1 1 *', prompt: 'yearly B' });
+  assert.deepEqual((await scheduler.list('token-a')).jobs, [{
+    jobId: created.jobId,
+    status: 'pending',
+    atTime: null,
+    cron: '0 9 * * 1',
+    nextAt: created.nextAt,
+    prompt: 'weekly A',
+  }]);
+  assert.deepEqual(await scheduler.recover(), []);
+  clock = created.nextAt + 60_000;
+  await scheduler.start((job) => { delivered.push(job.id); });
+  assert.deepEqual(delivered, [created.jobId]);
+  assert.equal(sessions.getJob(other.jobId).status, 'pending');
+  assert.equal(await scheduler.claim(created.jobId), undefined);
+  await scheduler.finish(created.jobId);
+  assert.equal(sessions.getJob(created.jobId).status, 'pending');
+  assert.equal(sessions.getJob(created.jobId).prompt, 'weekly A');
+  assert.equal(sessions.getJob(created.jobId).nextAt, nextCronTime('0 9 * * 1', clock).nextAt);
+  const reloaded = await openSessions(path.join(directory, 'state.json'));
+  assert.equal(reloaded.getJob(created.jobId).cron, '0 9 * * 1');
+  assert.equal(reloaded.getJob(created.jobId).status, 'pending');
+  await assert.rejects(() => scheduler.cancel({ token: 'token-b', jobId: created.jobId }), /schedule job was not found/);
+  const moved = await scheduler.update({ token: 'token-a', jobId: created.jobId, when: 'now + 1 hour' });
+  assert.equal(moved.atTime, 'noon');
+  assert.equal(sessions.getJob(created.jobId).cron, undefined);
+  scheduler.stop();
+});
+
+test('a repeating timer waits for the next occurrence and caps the delay', async (t) => {
+  const { sessions } = await tempSessions(t);
+  let clock = Date.parse('2026-01-02T00:00:00Z');
+  const timers = [];
+  const scheduler = createScheduler({
+    sessions,
+    scheduleCli: '/bot/schedule-cli.js',
+    socketPath: '/tmp/wake.sock',
+    now: () => clock,
+    scheduleTimer: (fn, ms) => {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms });
+      return id;
+    },
+    clearTimer: () => {},
+    listAtTimes: async () => new Map(),
+  });
+  scheduler.registerToken('token-a', { threadKey: 'thread-a', channel: 'C1', threadTs: null, chatId: 'chat-a' });
+  const yearly = await scheduler.schedule({ token: 'token-a', cron: '0 0 1 1 *', prompt: 'new year' });
+  const delivered = [];
+  await scheduler.start((job) => { delivered.push(job.id); });
+  assert.deepEqual(delivered, []);
+  assert.equal(timers[0].ms, 2_147_483_647);
+  clock = yearly.nextAt;
+  await timers[0].fn();
+  assert.deepEqual(delivered, [yearly.jobId]);
+  scheduler.stop();
 });
 
 test('a failed save removes the at job', async () => {
@@ -177,6 +279,12 @@ test('the schedule command reaches the bot for the active token only', async (t)
   });
   assert.equal(cancelled.code, 0);
   assert.match(cancelled.stdout, /^Cancelled /);
+  const repeated = await runCli(['--cron', '@daily', '--prompt', 'every day'], {
+    CURSOR_SCHEDULE_SOCKET: socketPath,
+    CURSOR_SCHEDULE_TOKEN: 'token-a',
+  });
+  assert.equal(repeated.code, 0);
+  assert.match(repeated.stdout, /^Scheduled .+ cron @daily\n/);
   const rejected = await runCli(['--when', 'now + 1 minute', '--prompt', 'ping B'], {
     CURSOR_SCHEDULE_SOCKET: socketPath,
     CURSOR_SCHEDULE_TOKEN: 'expired',

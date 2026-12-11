@@ -17,7 +17,9 @@ function validJob(job) {
     && typeof job.chatId === 'string'
     && typeof job.prompt === 'string'
     && typeof job.atJobId === 'string'
-    && JOB_STATUSES.has(job.status);
+    && JOB_STATUSES.has(job.status)
+    && (job.cron === undefined || (typeof job.cron === 'string' && job.cron.length > 0 && Number.isFinite(job.nextAt)))
+    && (job.nextAt === undefined || Number.isFinite(job.nextAt));
 }
 
 function validState(value) {
@@ -109,6 +111,14 @@ export async function openSessions(filePath) {
       job.status = 'done';
       job.prompt = '';
       await persist();
+    },
+    async rearmJob(jobId, nextAt) {
+      const job = state.jobs[jobId];
+      if (!job || job.status !== 'firing' || typeof job.cron !== 'string' || !Number.isFinite(nextAt)) return false;
+      job.status = 'pending';
+      job.nextAt = nextAt;
+      await persist();
+      return true;
     },
     async cancelJob(jobId) {
       const job = state.jobs[jobId];

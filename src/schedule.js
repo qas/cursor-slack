@@ -3,6 +3,27 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
+import { CronExpressionParser } from 'cron-parser';
+
+const MAX_TIMER_DELAY = 2_147_483_647;
+
+export function nextCronTime(expression, fromMs, tz) {
+  if (typeof expression !== 'string' || /[\n\r]/.test(expression)) throw new Error('cron schedule is invalid');
+  const cron = expression.trim().replaceAll(/\s+/g, ' ');
+  if (!cron || cron.replaceAll(/THU/gi, '').includes('H')) throw new Error('cron schedule is invalid');
+  try {
+    const interval = CronExpressionParser.parse(cron, {
+      currentDate: new Date(fromMs),
+      ...(tz ? { tz } : {}),
+    });
+    const nextAt = interval.next().toDate().getTime();
+    if (!Number.isFinite(nextAt)) throw new Error('cron schedule is invalid');
+    return { cron, nextAt };
+  } catch (error) {
+    if (error instanceof Error && error.message === 'cron schedule is invalid') throw error;
+    throw new Error('cron schedule is invalid');
+  }
+}
 
 function shellQuote(value) {
   return `'${String(value).replaceAll("'", `'\\''`)}'`;
@@ -98,8 +119,15 @@ export function createScheduler({
   removeAtJob = removeAt,
   listAtIds = readAtQueue,
   listAtTimes = readAtTimes,
+  now = Date.now,
+  scheduleTimer = setTimeout,
+  clearTimer = clearTimeout,
 }) {
   const tokens = new Map();
+  let started = false;
+  let onDue = () => {};
+  let timer = null;
+  let chain = Promise.resolve();
   function contextFor(token) {
     const context = tokens.get(token);
     if (!context) throw new Error('schedule token is not active');
@@ -110,9 +138,33 @@ export function createScheduler({
     if (timespec.length === 0 || /[\n\r]/.test(when)) throw new Error('schedule time is invalid');
     return timespec;
   }
-  function withoutId(job, changes = {}) {
+  function withoutId(job, changes = {}, omit = []) {
     const { id, ...stored } = { ...job, ...changes };
+    for (const key of omit) delete stored[key];
     return stored;
+  }
+  function arm() {
+    chain = chain.then(() => pump(), () => pump());
+    return chain;
+  }
+  async function pump() {
+    if (!started) return;
+    if (timer) clearTimer(timer);
+    timer = null;
+    const due = [];
+    for (const job of sessions.listJobs()) {
+      if (!job.cron || job.status !== 'pending' || typeof job.nextAt !== 'number' || job.nextAt > now()) continue;
+      const claimed = await sessions.claimJob(job.id);
+      if (claimed) due.push(claimed);
+    }
+    for (const job of due) onDue(job);
+    if (!started) return;
+    const nextAt = sessions.listJobs().reduce((soonest, job) => {
+      if (!job.cron || job.status !== 'pending' || typeof job.nextAt !== 'number' || job.nextAt <= now()) return soonest;
+      return Math.min(soonest, job.nextAt);
+    }, Infinity);
+    if (nextAt === Infinity) return;
+    timer = scheduleTimer(() => arm(), Math.min(nextAt - now(), MAX_TIMER_DELAY));
   }
   function ownPending(token, jobId) {
     const context = contextFor(token);
@@ -128,12 +180,31 @@ export function createScheduler({
     revokeToken(token) {
       tokens.delete(token);
     },
-    async schedule({ token, when, prompt }) {
+    async schedule({ token, when, prompt, cron }) {
       const context = contextFor(token);
       const text = typeof prompt === 'string' ? prompt.trim() : '';
-      const timespec = timespecFor(when);
+      const hasWhen = typeof when === 'string' && when.trim().length > 0;
+      const hasCron = typeof cron === 'string' && cron.trim().length > 0;
       if (!text) throw new Error('schedule prompt is required');
+      if (hasWhen === hasCron) throw new Error('schedule one time or one cron');
       const jobId = randomUUID();
+      if (hasCron) {
+        const next = nextCronTime(cron, now());
+        await sessions.saveJob(jobId, {
+          threadKey: context.threadKey,
+          channel: context.channel,
+          threadTs: context.threadTs ?? null,
+          chatId: context.chatId,
+          prompt: text,
+          atJobId: '',
+          cron: next.cron,
+          nextAt: next.nextAt,
+          status: 'pending',
+        });
+        await arm();
+        return { jobId, cron: next.cron, nextAt: next.nextAt };
+      }
+      const timespec = timespecFor(when);
       const command = `${scheduleCommand(execPath, scheduleCli)} --wake ${shellQuote(jobId)} --socket ${shellQuote(socketPath)}`;
       const atJob = await submitAtJob({ timespec, command });
       try {
@@ -161,7 +232,9 @@ export function createScheduler({
           .map((job) => ({
             jobId: job.id,
             status: job.status,
-            atTime: times.get(job.atJobId) ?? null,
+            atTime: job.cron ? null : (times.get(job.atJobId) ?? null),
+            cron: job.cron ?? null,
+            nextAt: job.cron ? job.nextAt : null,
             prompt: job.prompt,
           })),
       };
@@ -170,16 +243,39 @@ export function createScheduler({
       const job = ownPending(token, jobId);
       await removeAtJob(job.atJobId);
       await sessions.cancelJob(job.id);
+      await arm();
       return { jobId: job.id, status: 'cancelled' };
     },
-    async update({ token, jobId, when, prompt }) {
+    async update({ token, jobId, when, prompt, cron }) {
       const job = ownPending(token, jobId);
       const text = typeof prompt === 'string' && prompt.trim() ? prompt.trim() : job.prompt;
       const changesTime = typeof when === 'string' && when.trim().length > 0;
-      if (!changesTime && text === job.prompt) throw new Error('schedule update needs a time or a prompt');
+      const changesCron = typeof cron === 'string' && cron.trim().length > 0;
+      if (changesTime && changesCron) throw new Error('schedule one time or one cron');
+      if (!changesTime && !changesCron && text === job.prompt) throw new Error('schedule update needs a time or a prompt');
+      if (changesCron) {
+        const next = nextCronTime(cron, now());
+        const current = sessions.getJob(job.id);
+        if (!current || current.threadKey !== job.threadKey || current.atJobId !== job.atJobId || current.cron !== job.cron) {
+          throw new Error('schedule job was not found');
+        }
+        if (current.status !== 'pending') throw new Error('schedule job is not pending');
+        await sessions.saveJob(job.id, withoutId(current, {
+          prompt: text,
+          atJobId: '',
+          cron: next.cron,
+          nextAt: next.nextAt,
+          status: 'pending',
+        }));
+        if (current.atJobId) await removeAtJob(current.atJobId);
+        await arm();
+        return { jobId: job.id, cron: next.cron, nextAt: next.nextAt };
+      }
       if (!changesTime) {
         await sessions.saveJob(job.id, withoutId(job, { prompt: text }));
-        return { jobId: job.id, atTime: (await listAtTimes()).get(job.atJobId) ?? null };
+        return job.cron
+          ? { jobId: job.id, cron: job.cron, nextAt: job.nextAt }
+          : { jobId: job.id, atTime: (await listAtTimes()).get(job.atJobId) ?? null };
       }
       const timespec = timespecFor(when);
       const command = `${scheduleCommand(execPath, scheduleCli)} --wake ${shellQuote(job.id)} --socket ${shellQuote(socketPath)}`;
@@ -194,13 +290,35 @@ export function createScheduler({
         throw new Error('schedule job is not pending');
       }
       try {
-        await sessions.saveJob(job.id, withoutId(current, { prompt: text, atJobId: atJob.id, status: 'pending' }));
+        await sessions.saveJob(job.id, withoutId(current, { prompt: text, atJobId: atJob.id, status: 'pending' }, ['cron', 'nextAt']));
       } catch (error) {
         await removeAtJob(atJob.id);
         throw error;
       }
       await removeAtJob(current.atJobId);
+      await arm();
       return { jobId: job.id, atTime: atJob.time };
+    },
+    start(deliver) {
+      onDue = deliver;
+      started = true;
+      return arm();
+    },
+    stop() {
+      started = false;
+      if (timer) clearTimer(timer);
+      timer = null;
+    },
+    async finish(jobId) {
+      const job = sessions.getJob(jobId);
+      if (!job || job.status !== 'firing') return;
+      if (!job.cron) {
+        await sessions.finishJob(jobId);
+        return;
+      }
+      const next = nextCronTime(job.cron, now());
+      const rearmed = await sessions.rearmJob(jobId, next.nextAt);
+      if (rearmed) await arm();
     },
     claim(jobId) {
       return sessions.claimJob(jobId);
@@ -211,12 +329,17 @@ export function createScheduler({
         await removeAtJob(job.atJobId);
         await sessions.cancelJob(job.id);
       }
+      await arm();
       return jobs.length;
     },
     async recover() {
       const queued = await listAtIds();
       const due = [];
       for (const job of sessions.listJobs()) {
+        if (job.cron) {
+          if (job.status === 'firing') due.push(job);
+          continue;
+        }
         if (job.status === 'pending' && queued.has(job.atJobId)) continue;
         if (job.status === 'pending') {
           const claimed = await sessions.claimJob(job.id);

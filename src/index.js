@@ -106,7 +106,7 @@ async function deliverScheduledJob(job) {
       await postThread(app.client, job.channel, job.threadTs, 'I hit an error while handling that scheduled follow-up. Check the bot log for details.');
     } finally {
       schedule.close();
-      await sessions.finishJob(job.id);
+      await scheduler.finish(job.id);
     }
   });
 }
@@ -244,9 +244,11 @@ try {
   throw error;
 }
 for (const job of await scheduler.recover()) handoff(job);
+await scheduler.start(handoff);
 log('slack_agent_started', { channelIds: [...config.allowedChannelIds], workspace: config.workspace });
 
 async function shutdown() {
+  scheduler.stop();
   const stoppingCursorProcesses = stopCursorProcesses();
   try {
     await app.stop();
