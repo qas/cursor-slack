@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createScheduler, listenForSchedule, nextCronTime, parseAbsoluteTime } from '../src/schedule.js';
 import { openSessions } from '../src/sessions.js';
+import { shareFileToSlack } from '../src/slack-files.js';
 
 async function tempSessions(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'cursor-slack-schedule-'));
@@ -191,4 +192,73 @@ test('the schedule command reaches the bot for the active token only', async (t)
   });
   assert.equal(natural.code, 1);
   assert.match(natural.stderr, /schedule time is invalid/);
+});
+
+test('share requests authorize only the active token for that thread', async (t) => {
+  const { directory, sessions } = await tempSessions(t);
+  const socketPath = path.join(directory, 'wake.sock');
+  const filePath = path.join(directory, 'out.txt');
+  await writeFile(filePath, 'shared-bytes');
+  const uploads = [];
+  const scheduler = createScheduler({ sessions });
+  scheduler.registerToken('token-a', { threadKey: 'thread-a', channel: 'C1', threadTs: '1.1', chatId: 'chat-a' });
+  const fakeClient = {
+    files: {
+      async uploadV2(args) {
+        uploads.push(args);
+        return { ok: true };
+      },
+    },
+  };
+  const server = await listenForSchedule(socketPath, async (message) => {
+    if (message?.type === 'share') {
+      const context = scheduler.contextFor(message.token);
+      return shareFileToSlack({
+        client: fakeClient,
+        channel: context.channel,
+        threadTs: context.threadTs,
+        filePath: message.file,
+        comment: message.comment,
+      });
+    }
+    throw new Error('schedule request is invalid');
+  });
+  t.after(() => server.close());
+  const cli = fileURLToPath(new URL('../src/share-cli.js', import.meta.url));
+  const runCli = (args, env) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, ...args], { env: { ...process.env, ...env } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('close', (code) => resolve({ code, stdout, stderr }));
+  });
+  const shared = await runCli(['--file', filePath, '--comment', 'here'], {
+    CURSOR_SCHEDULE_SOCKET: socketPath,
+    CURSOR_SCHEDULE_TOKEN: 'token-a',
+  });
+  assert.equal(shared.code, 0);
+  assert.match(shared.stdout, /^Shared /);
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].channel_id, 'C1');
+  assert.equal(uploads[0].thread_ts, '1.1');
+  assert.equal(uploads[0].file, path.resolve(filePath));
+  assert.equal(uploads[0].initial_comment, 'here');
+  const rejected = await runCli(['--file', filePath], {
+    CURSOR_SCHEDULE_SOCKET: socketPath,
+    CURSOR_SCHEDULE_TOKEN: 'expired',
+  });
+  assert.equal(rejected.code, 1);
+  assert.match(rejected.stderr, /schedule token is not active/);
+  assert.equal(uploads.length, 1);
+  scheduler.revokeToken('token-a');
+  const revoked = await runCli(['--file', filePath], {
+    CURSOR_SCHEDULE_SOCKET: socketPath,
+    CURSOR_SCHEDULE_TOKEN: 'token-a',
+  });
+  assert.equal(revoked.code, 1);
+  assert.match(revoked.stderr, /schedule token is not active/);
 });

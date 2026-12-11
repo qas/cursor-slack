@@ -78,8 +78,16 @@ test('agent prompt includes the Slack sender identity and preserves message ment
     formatSlackPrompt({ userId: 'U123', text: 'Hi', scheduleCommand: 'node /bot/schedule-cli.js' }),
     /Current local time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\n[\s\S]*node \/bot\/schedule-cli\.js --at '<ISO-8601 with offset>'/,
   );
+  assert.match(
+    formatSlackPrompt({
+      userId: 'U123',
+      text: 'Hi',
+      scheduleCommand: 'node /bot/schedule-cli.js',
+      shareCommand: 'node /bot/share-cli.js',
+    }),
+    /node \/bot\/share-cli\.js --file '<absolute-path>'/,
+  );
 });
-
 test('askAgent passes a configured model to the Cursor CLI', async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'cursor-slack-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -31,12 +31,12 @@ Create and configure the app in the [Slack app dashboard](https://api.slack.com/
 
 1. Create an app from [`manifest.json`](./manifest.json) and select your workspace. The manifest turns on Socket Mode, a writable App Home Messages tab, the bot scopes, and the message events.
 2. Go to **Basic Information > App-Level Tokens**. Create an app-level token with the `connections:write` scope. Save the `xapp-` value as `SLACK_APP_TOKEN`.
-3. Go to **OAuth & Permissions**. Install the app to the workspace and copy the **Bot User OAuth Token** (`xoxb-`) as `SLACK_BOT_TOKEN`. If you change scopes later, reinstall the app.
+3. Go to **OAuth & Permissions**. Install the app to the workspace and copy the **Bot User OAuth Token** (`xoxb-`) as `SLACK_BOT_TOKEN`. If you change scopes later (including `files:read` or `files:write`), reinstall the app so the workspace grants the new scopes, then restart the bot with the refreshed bot token.
 4. Go to **App Home > Messages Tab**. Turn on the Messages tab and **Allow users to send Slash commands and messages from the messages tab**. The manifest sets `messages_tab_read_only_enabled` to `false`.
 5. Invite the bot to each channel it should listen in. For example, run `/invite @Cursor Agent`.
 6. To use the Cursor app icon, upload [`assets/cursor-app-icon.png`](./assets/cursor-app-icon.png) in the app settings. Slack does not accept the icon in the manifest. The image comes from [Cursor brand assets](https://cursor.com/brand).
 
-The manifest requests `app_mentions:read`, `channels:history`, `groups:history`, `chat:write`, `reactions:write`, and `im:history`. It subscribes to `app_mention`, `message.channels`, `message.groups`, and `message.im`. Slack requires `im:history` to deliver [`message.im`](https://docs.slack.dev/reference/events/message.im/) events.
+The manifest requests `app_mentions:read`, `channels:history`, `groups:history`, `chat:write`, `files:read`, `files:write`, `reactions:write`, and `im:history`. It subscribes to `app_mention`, `message.channels`, `message.groups`, and `message.im`. Slack requires `im:history` to deliver [`message.im`](https://docs.slack.dev/reference/events/message.im/) events. After adding file scopes, reinstall the app in **OAuth & Permissions** before expecting downloads or uploads to work.
 
 ## Configure the bot
 
@@ -73,7 +73,7 @@ npm --prefix "$BOT_DIR" start
 
 The bot runs in the foreground. Stop it with Ctrl+C.
 
-To try it, send the bot a direct message, mention it in a configured channel, or include `Cursor Agent` in a channel message.
+To try it, send the bot a direct message, mention it in a configured channel, or include `Cursor Agent` in a channel message. In a DM you can also drop a file or photo with or without a caption. In a channel, the caption or text must still mention the bot or include `Cursor Agent`.
 
 ## Conversations
 
@@ -87,9 +87,15 @@ A message that is only a halt stops that thread. The halt words are `stop`, `can
 
 The prompt includes the sender's Slack user ID and preserves incoming user mentions, so Cursor can reuse those IDs. Valid mention tokens in Cursor replies pass through to Slack. After the CLI run finishes, each distinct assistant text entry is posted as its own Slack message. Line breaks inside an entry stay in that message. Common Markdown becomes Slack `mrkdwn`, including emphasis, headings, links, lists, code, and tables. The bot adds an hourglass reaction while it works, then a success or failure reaction.
 
+## Files
+
+Inbound Slack files need `files:read`. The bot downloads each attached file with the bot token from the private download URL, rejects HTML login or redirect bodies (usually a missing scope), and skips files larger than **25 MiB**. The body is read with that hard cap even when `Content-Length` is missing, so memory cannot grow past the limit. Saved bytes go under the OS temp directory at `cursor-slack-files/<safe-thread-key>/`, with directory mode `0700` and file mode `0600`. Paths are never under this git checkout or `state/`. The agent prompt for that turn lists each saved absolute path with name, mimetype, and size, plus a note for each skipped file. Private URLs and file bytes are not written to `conversations.json` or other session state.
+
+Outbound sharing needs `files:write`. The agent uploads a local file back into the same Slack channel and thread by running this bot's `share-cli.js` with `--file` and optional `--comment`. Authorization uses the same per-run `CURSOR_SCHEDULE_SOCKET` and `CURSOR_SCHEDULE_TOKEN` environment as follow-ups. There is no path jail: any readable local path may be shared; Slack's own upload limits apply. The bot ignores its own messages and uploads so an outbound share does not start a new agent turn.
+
 ## Follow-ups
 
-The agent manages follow-ups for the Slack thread it is running in by running this bot's `schedule-cli.js`. The command talks only to this process. List, create, update, and cancel apply only to that thread.
+The agent manages follow-ups for the Slack thread it is running in by running this bot's `schedule-cli.js`. The command talks only to this process. List, create, update, and cancel apply only to that thread. Share uses the same Unix socket and token map.
 
 `--at` stores an absolute time and runs once. The timestamp needs a numeric offset or `Z`, for example `2026-12-11T09:00:00-05:00`. `--cron` stores a crontab expression and repeats until cancelled. The cron clock is the machine's local time. Examples are `0 9 * * 1` and `@daily`. Pass a time or a cron expression, not both. The prompt gives the agent the current local time so it can choose the timestamp.
 
@@ -101,4 +107,4 @@ The bot checks the allowlists before a message can start or continue a Cursor ch
 
 Cursor Agent runs with `--cwd` set to the workspace and with `--always-approve`. Commands the agent chooses run without an approval prompt. Do not expose the bot to untrusted users. Do not point it at a project you do not want Cursor Agent to read or change.
 
-The state file stores Slack-to-Cursor chat mappings, follow-up jobs, and the 1,000 most recent processed message identities. It does not store Slack message text. A follow-up job keeps its instruction until the job finishes or is cancelled. On shutdown, the bot stops the Cursor process groups it started. Saved chat mappings stay on disk so a later message can resume the chat. Keep the state file private and out of version control.
+The state file stores Slack-to-Cursor chat mappings, follow-up jobs, and the 1,000 most recent processed message identities. It does not store Slack message text, file bytes, or private file URLs. A follow-up job keeps its instruction until the job finishes or is cancelled. On shutdown, the bot stops the Cursor process groups it started. Saved chat mappings stay on disk so a later message can resume the chat. Keep the state file private and out of version control.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isSelfSlackMessage, messageHasFiles, shouldAcceptInboundEvent } from '../src/slack-files.js';
 import { shouldProcessMessage, shouldStartChat, slackMessageIdentity } from '../src/slack-message-policy.js';
 
 test('channel messages without a mention or trigger phrase are ignored', () => {
@@ -22,6 +23,32 @@ test('mentions and the trigger phrase can both start new chats', () => {
 test('a normal first direct message starts a chat without a mention', () => {
   assert.equal(shouldProcessMessage({ channelType: 'im', isMention: false }), true);
   assert.equal(shouldStartChat({ channelType: 'im', isMention: false, text: 'Hey, can you help?' }), true);
+});
+
+test('file_share and empty caption are accepted while unrelated subtypes stay dropped', () => {
+  assert.equal(shouldAcceptInboundEvent({ subtype: undefined }), true);
+  assert.equal(shouldAcceptInboundEvent({ subtype: 'file_share' }), true);
+  assert.equal(shouldAcceptInboundEvent({ subtype: 'bot_message', isBot: true }), true);
+  assert.equal(shouldAcceptInboundEvent({ subtype: 'bot_message', isBot: false }), false);
+  assert.equal(shouldAcceptInboundEvent({ subtype: 'message_changed' }), false);
+  assert.equal(shouldAcceptInboundEvent({ subtype: 'channel_join' }), false);
+  assert.equal(messageHasFiles({ files: [{ id: 'F1', name: 'a.png' }] }), true);
+  assert.equal(messageHasFiles({ files: [] }), false);
+  assert.equal(messageHasFiles({}), false);
+  assert.equal(shouldProcessMessage({ channelType: 'im', isMention: false, text: '' }), true);
+  assert.equal(shouldStartChat({ channelType: 'im', isMention: false, text: '' }), true);
+  assert.equal(shouldProcessMessage({ channelType: 'channel', isMention: false, text: '' }), false);
+  assert.equal(shouldStartChat({ channelType: 'channel', isMention: false, text: '' }), false);
+  assert.equal(shouldStartChat({ channelType: 'channel', isMention: false, text: 'Cursor Agent see this file' }), true);
+  assert.equal(shouldStartChat({ channelType: 'channel', isMention: true, text: '' }), true);
+});
+
+test('the bot ignores its own user and bot identity', () => {
+  const identity = { userId: 'Ubot', botId: 'Bbot' };
+  assert.equal(isSelfSlackMessage({ user: 'Ubot', text: 'hi' }, identity), true);
+  assert.equal(isSelfSlackMessage({ bot_id: 'Bbot', text: 'uploaded' }, identity), true);
+  assert.equal(isSelfSlackMessage({ user: 'U123', text: 'hi' }, identity), false);
+  assert.equal(isSelfSlackMessage({ user: 'Ubot' }, null), false);
 });
 
 test('message identity is stable across Slack event types for the same message', () => {

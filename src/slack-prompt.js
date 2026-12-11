@@ -25,11 +25,24 @@ export function scheduleCommandText(command, now = Date.now()) {
   ].join('\n');
 }
 
-export function formatScheduledPrompt({ prompt, scheduleCommand }) {
-  return `Scheduled follow-up for this Slack thread. Do this now:\n${prompt}\n\n${scheduleCommandText(scheduleCommand)}`;
+export function shareCommandText(command) {
+  return [
+    'To share a local file back into this same Slack thread, run exactly:',
+    `${command} --file '<absolute-path>'`,
+    `${command} --file '<absolute-path>' --comment '<optional message>'`,
+    'These commands upload into this Slack channel and thread. Any readable local path is allowed; Slack upload limits apply.',
+    'The process environment authorizes the command. Do not add a thread id or socket.',
+  ].join('\n');
 }
 
-export function formatSlackPrompt({ text, userId, botId, botAppId, botName, scheduleCommand }) {
+export function formatScheduledPrompt({ prompt, scheduleCommand, shareCommand }) {
+  const parts = [`Scheduled follow-up for this Slack thread. Do this now:\n${prompt}`];
+  if (scheduleCommand) parts.push(scheduleCommandText(scheduleCommand));
+  if (shareCommand) parts.push(shareCommandText(shareCommand));
+  return parts.join('\n\n');
+}
+
+export function formatSlackPrompt({ text, userId, botId, botAppId, botName, scheduleCommand, shareCommand, filesPrompt }) {
   const sender = botId
     ? {
       type: 'bot',
@@ -40,7 +53,9 @@ export function formatSlackPrompt({ text, userId, botId, botAppId, botName, sche
     }
     : { type: 'user', id: userId, mention: `<@${userId}>` };
 
-  const body = `Slack sender: ${JSON.stringify(sender)}\n\nSlack message:\n${text}`;
-  if (!scheduleCommand) return body;
-  return `${body}\n\n${scheduleCommandText(scheduleCommand)}`;
+  const parts = [`Slack sender: ${JSON.stringify(sender)}\n\nSlack message:\n${text}`];
+  if (filesPrompt) parts.push(filesPrompt);
+  if (scheduleCommand) parts.push(scheduleCommandText(scheduleCommand));
+  if (shareCommand) parts.push(shareCommandText(shareCommand));
+  return parts.join('\n\n');
 }

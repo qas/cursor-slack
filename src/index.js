@@ -6,6 +6,15 @@ import { loadConfig } from './config.js';
 import { askAgent, createChat, CursorRunInterrupted, initializeChat, interruptRun, stopCursorProcesses } from './cursor-agent.js';
 import { createScheduler, listenForSchedule, scheduleCommand } from './schedule.js';
 import { openSessions } from './sessions.js';
+import {
+  formatInboundFilesPrompt,
+  isSelfSlackMessage,
+  messageHasFiles,
+  saveInboundFiles,
+  shareCommand,
+  shareFileToSlack,
+  shouldAcceptInboundEvent,
+} from './slack-files.js';
 import { toSlackMrkdwn } from './slack-markdown.js';
 import { shouldProcessMessage, shouldStartChat, slackMessageIdentity } from './slack-message-policy.js';
 import { formatScheduledPrompt, formatSlackPrompt } from './slack-prompt.js';
@@ -16,7 +25,9 @@ const config = loadConfig();
 const sessions = await openSessions(config.statePath);
 const botDir = path.dirname(fileURLToPath(import.meta.url));
 const scheduleCli = path.join(botDir, 'schedule-cli.js');
+const shareCli = path.join(botDir, 'share-cli.js');
 const scheduleInvocation = scheduleCommand(process.execPath, scheduleCli);
+const shareInvocation = shareCommand(process.execPath, shareCli);
 const socketPath = path.join(path.dirname(config.statePath), 'wake.sock');
 const scheduler = createScheduler({ sessions });
 const turns = createTurns();
@@ -26,6 +37,7 @@ const app = new App({
   socketMode: true,
 });
 const threadQueues = new Map();
+let botIdentity = null;
 
 function threadKey(teamId, channelId, threadTs) {
   return `${teamId}:${channelId}:${threadTs}`;
@@ -91,7 +103,11 @@ async function deliverScheduledJob(job) {
     try {
       const responses = await askAgent({
         chatId: job.chatId,
-        prompt: formatScheduledPrompt({ prompt: job.prompt, scheduleCommand: scheduleInvocation }),
+        prompt: formatScheduledPrompt({
+          prompt: job.prompt,
+          scheduleCommand: scheduleInvocation,
+          shareCommand: shareInvocation,
+        }),
         workspace: config.workspace,
         model: config.model,
         runKey: job.threadKey,
@@ -112,24 +128,26 @@ async function deliverScheduledJob(job) {
 }
 
 async function handleMessage({ event, body, client, isMention }) {
+  if (isSelfSlackMessage(event, botIdentity)) return;
   if (!shouldProcessMessage({ channelType: event.channel_type, isMention, text: event.text })) return;
   const isDm = event.channel_type === 'im';
   const isBot = typeof event.bot_id === 'string' && event.bot_id.length > 0;
   const isAllowedBot = isBot && (config.allowedBotIds.has(event.bot_id) || config.allowedBotIds.has(event.bot_profile?.app_id));
   if (isBot ? !isAllowedBot : !config.allowedUserIds.has(event.user)) return;
   if (!isDm && !config.allowedChannelIds.has(event.channel)) return;
-  if (event.subtype && (!isBot || event.subtype !== 'bot_message')) return;
+  if (!shouldAcceptInboundEvent({ subtype: event.subtype, isBot })) return;
+  const hasFiles = messageHasFiles(event);
   const replyThreadTs = isDm ? event.thread_ts : (event.thread_ts ?? event.ts);
   const conversationTs = isDm ? 'direct' : (event.thread_ts ?? event.ts);
   const text = messageText(event.text);
-  if (!text) return;
+  if (!text && !hasFiles) return;
   const teamId = body.team_id;
   if (!teamId || !event.channel || !event.ts) return;
   const key = threadKey(teamId, event.channel, conversationTs);
   const messageIdentity = slackMessageIdentity({ teamId, channelId: event.channel, timestamp: event.ts });
   if (sessions.hasMessage(messageIdentity)) return;
   await sessions.recordMessage(messageIdentity);
-  if (isStopMessage(text)) {
+  if (text && isStopMessage(text)) {
     turns.bump(key);
     interruptRun(key);
     await scheduler.cancelThread(key);
@@ -172,6 +190,15 @@ async function handleMessage({ event, body, client, isMention }) {
         }
       }
       if (!turns.isCurrent(key, generation)) return;
+      let filesPrompt;
+      if (hasFiles) {
+        const inbound = await saveInboundFiles({
+          token: config.botToken,
+          files: event.files,
+          threadKey: key,
+        });
+        filesPrompt = formatInboundFilesPrompt(inbound) || undefined;
+      }
       const schedule = openSchedule({ threadKey: key, channel: event.channel, threadTs: replyThreadTs ?? null, chatId });
       let responses;
       try {
@@ -184,6 +211,8 @@ async function handleMessage({ event, body, client, isMention }) {
             botAppId: isBot ? event.bot_profile?.app_id : undefined,
             botName: isBot ? event.bot_profile?.name : undefined,
             scheduleCommand: scheduleInvocation,
+            shareCommand: shareInvocation,
+            filesPrompt,
           }),
           workspace: config.workspace,
           model: config.model,
@@ -229,9 +258,24 @@ const scheduleServer = await listenForSchedule(socketPath, async (message) => {
   if (message?.type === 'list') return scheduler.list(message.token);
   if (message?.type === 'cancel') return scheduler.cancel(message);
   if (message?.type === 'update') return scheduler.update(message);
+  if (message?.type === 'share') {
+    const context = scheduler.contextFor(message.token);
+    return shareFileToSlack({
+      client: app.client,
+      channel: context.channel,
+      threadTs: context.threadTs,
+      filePath: message.file,
+      comment: message.comment,
+    });
+  }
   throw new Error('schedule request is invalid');
 });
 try {
+  const auth = await app.client.auth.test();
+  botIdentity = {
+    userId: typeof auth.user_id === 'string' ? auth.user_id : undefined,
+    botId: typeof auth.bot_id === 'string' ? auth.bot_id : undefined,
+  };
   await app.start();
 } catch (error) {
   await scheduleServer.close();

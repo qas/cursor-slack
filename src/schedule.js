@@ -136,6 +136,10 @@ export function createScheduler({
     revokeToken(token) {
       tokens.delete(token);
     },
+    contextFor(token) {
+      return contextFor(token);
+    },
+
     async schedule({ token, at, prompt, cron }) {
       const context = contextFor(token);
       const text = typeof prompt === 'string' ? prompt.trim() : '';
