@@ -77,7 +77,7 @@ To try it, send the bot a direct message, mention it in a configured channel, or
 
 ## Conversations
 
-Each channel thread has its own Cursor chat. A direct-message channel is one conversation. Many threads can run at the same time, up to four Cursor processes.
+Each Slack thread has its own Cursor chat, including threads in a direct message with the bot. A new top-level message starts a new thread and chat. Many threads can run at the same time, up to four Cursor processes.
 
 The first turn in a chat runs `cursor agent --session-id`. Later turns run `cursor agent --resume`.
 

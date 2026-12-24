@@ -131,16 +131,18 @@ export function createChat() {
   return randomUUID();
 }
 
-function promptArgs({ chatId, prompt, workspace, model, newSession }) {
+function promptArgs({ chatId, prompt, workspace, model }) {
   return [
     'agent',
-    newSession ? '--session-id' : '--resume',
+    '--resume',
     chatId,
     ...(model ? ['--model', model] : []),
     '-p',
     prompt,
-    '--always-approve',
-    '--cwd',
+    '-f',
+    '--trust',
+    '--approve-mcps',
+    '--workspace',
     workspace,
     '--output-format',
     'stream-json',
@@ -167,10 +169,12 @@ function assistantMessages(output) {
 }
 
 export async function askAgent({ chatId, prompt, workspace, model, newSession = false, runKey, env, isCurrent }) {
-  const output = await run('cursor', promptArgs({ chatId, prompt, workspace, model, newSession }), { cwd: workspace, runKey, env, isCurrent });
+  void newSession;
+  const output = await run('cursor', promptArgs({ chatId, prompt, workspace, model }), { cwd: workspace, runKey, env, isCurrent });
   return assistantMessages(output);
 }
 
 export async function initializeChat({ chatId, prompt, workspace, model, newSession = false, runKey, env, isCurrent }) {
-  await run('cursor', promptArgs({ chatId, prompt, workspace, model, newSession }), { cwd: workspace, runKey, env, isCurrent });
+  void newSession;
+  await run('cursor', promptArgs({ chatId, prompt, workspace, model }), { cwd: workspace, runKey, env, isCurrent });
 }

@@ -16,7 +16,7 @@ import {
   shouldAcceptInboundEvent,
 } from './slack-files.js';
 import { toSlackMrkdwn } from './slack-markdown.js';
-import { shouldProcessMessage, shouldStartChat, slackMessageIdentity } from './slack-message-policy.js';
+import { conversationThreadRefs, shouldProcessMessage, shouldStartChat, slackMessageIdentity } from './slack-message-policy.js';
 import { formatScheduledPrompt, formatSlackPrompt } from './slack-prompt.js';
 import { isStopMessage } from './stop-message.js';
 import { createTurns } from './turns.js';
@@ -137,8 +137,7 @@ async function handleMessage({ event, body, client, isMention }) {
   if (!isDm && !config.allowedChannelIds.has(event.channel)) return;
   if (!shouldAcceptInboundEvent({ subtype: event.subtype, isBot })) return;
   const hasFiles = messageHasFiles(event);
-  const replyThreadTs = isDm ? event.thread_ts : (event.thread_ts ?? event.ts);
-  const conversationTs = isDm ? 'direct' : (event.thread_ts ?? event.ts);
+  const { conversationTs, replyThreadTs } = conversationThreadRefs({ threadTs: event.thread_ts, messageTs: event.ts });
   const text = messageText(event.text);
   if (!text && !hasFiles) return;
   const teamId = body.team_id;

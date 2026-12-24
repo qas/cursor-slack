@@ -9,3 +9,8 @@ export function shouldStartChat({ channelType, isMention, text = '' }) {
 export function slackMessageIdentity({ teamId, channelId, timestamp }) {
   return `${teamId}:${channelId}:${timestamp}`;
 }
+
+export function conversationThreadRefs({ threadTs, messageTs }) {
+  const root = threadTs ?? messageTs;
+  return { conversationTs: root, replyThreadTs: root };
+}

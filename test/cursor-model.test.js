@@ -135,10 +135,12 @@ test('askAgent passes a configured model to the Cursor CLI', async (t) => {
 
   assert.deepEqual(response, ['First entry.', 'Second entry.\n\nStill the second entry.']);
   assert.deepEqual(args.slice(0, 5), ['agent', '--resume', 'chat-id', '--model', 'composer-2']);
-  assert.equal(args.includes('--always-approve'), true);
-  assert.equal(args[args.indexOf('--cwd') + 1], '/tmp');
-  assert.equal(args.includes('--trust'), false);
-  assert.equal(args.includes('--workspace'), false);
+  assert.equal(args.includes('-f'), true);
+  assert.equal(args.includes('--trust'), true);
+  assert.equal(args.includes('--approve-mcps'), true);
+  assert.equal(args[args.indexOf('--workspace') + 1], '/tmp');
+  assert.equal(args.includes('--cwd'), false);
+  assert.equal(args.includes('--always-approve'), false);
   assert.deepEqual(args.slice(-2), ['--output-format', 'stream-json']);
 
   const initializationResult = await initializeChat({
@@ -160,7 +162,7 @@ test('askAgent passes a configured model to the Cursor CLI', async (t) => {
     newSession: true,
   });
   const newSessionArgs = JSON.parse(await readFile(argumentPath, 'utf8'));
-  assert.deepEqual(newSessionArgs.slice(0, 3), ['agent', '--session-id', 'chat-id']);
+  assert.deepEqual(newSessionArgs.slice(0, 3), ['agent', '--resume', 'chat-id']);
 });
 
 test('shutdown stops bot-owned Cursor processes but leaves unrelated processes alone', async (t) => {

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isSelfSlackMessage, messageHasFiles, shouldAcceptInboundEvent } from '../src/slack-files.js';
-import { shouldProcessMessage, shouldStartChat, slackMessageIdentity } from '../src/slack-message-policy.js';
+import {
+  conversationThreadRefs,
+  shouldProcessMessage,
+  shouldStartChat,
+  slackMessageIdentity,
+} from '../src/slack-message-policy.js';
 
 test('channel messages without a mention or trigger phrase are ignored', () => {
   assert.equal(shouldProcessMessage({ channelType: 'channel', isMention: false }), false);
@@ -49,6 +54,17 @@ test('the bot ignores its own user and bot identity', () => {
   assert.equal(isSelfSlackMessage({ bot_id: 'Bbot', text: 'uploaded' }, identity), true);
   assert.equal(isSelfSlackMessage({ user: 'U123', text: 'hi' }, identity), false);
   assert.equal(isSelfSlackMessage({ user: 'Ubot' }, null), false);
+});
+
+test('conversation keys follow the thread root for channels and direct messages', () => {
+  assert.deepEqual(
+    conversationThreadRefs({ threadTs: undefined, messageTs: '100.0' }),
+    { conversationTs: '100.0', replyThreadTs: '100.0' },
+  );
+  assert.deepEqual(
+    conversationThreadRefs({ threadTs: '100.0', messageTs: '100.1' }),
+    { conversationTs: '100.0', replyThreadTs: '100.0' },
+  );
 });
 
 test('message identity is stable across Slack event types for the same message', () => {
