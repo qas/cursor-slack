@@ -1,5 +1,7 @@
 import path from 'node:path';
 
+const DEFAULT_CURSOR_MODEL = 'composer-2.5';
+
 function required(env, name) {
   const value = env[name]?.trim();
   if (!value) throw new Error(`${name} is required`);
@@ -22,7 +24,7 @@ export function loadConfig(env = process.env) {
   const allowedBotIds = idList(env, 'SLACK_ALLOWED_BOT_IDS', /^[AB][A-Z0-9]+$/);
   const allowedChannelIds = idList(env, 'SLACK_ALLOWED_CHANNEL_IDS', /^[CG][A-Z0-9]+$/);
   const workspace = path.resolve(required(env, 'CURSOR_WORKSPACE'));
-  const model = env.CURSOR_MODEL?.trim() || undefined;
+  const model = env.CURSOR_MODEL?.trim() || DEFAULT_CURSOR_MODEL;
   const systemPrompt = env.CURSOR_SYSTEM_PROMPT?.trim() || undefined;
   const statePath = path.resolve(env.SLACK_AGENT_STATE_PATH?.trim() || 'state/conversations.json');
 

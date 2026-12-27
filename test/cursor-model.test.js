@@ -17,9 +17,10 @@ const requiredConfig = {
   CURSOR_WORKSPACE: '/tmp',
 };
 
-test('CURSOR_MODEL is optional and trimmed when configured', () => {
-  assert.equal(loadConfig(requiredConfig).model, undefined);
+test('CURSOR_MODEL defaults to composer-2.5 and trims when configured', () => {
+  assert.equal(loadConfig(requiredConfig).model, 'composer-2.5');
   assert.equal(loadConfig({ ...requiredConfig, CURSOR_MODEL: '  composer-2  ' }).model, 'composer-2');
+  assert.equal(loadConfig({ ...requiredConfig, CURSOR_MODEL: 'auto' }).model, 'auto');
 });
 
 test('SLACK_ALLOWED_CHANNEL_IDS parses comma-separated channel IDs', () => {

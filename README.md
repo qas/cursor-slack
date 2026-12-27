@@ -57,7 +57,7 @@ Edit `$BOT_DIR/.env`. Keep the file private. `.gitignore` excludes it.
 | `SLACK_ALLOWED_USER_IDS` | One of the sender lists | Comma-separated Slack user IDs. |
 | `SLACK_ALLOWED_BOT_IDS` | One of the sender lists | Comma-separated bot IDs (`B`) and app IDs (`A`). App IDs match the sender's `bot_profile.app_id`. |
 | `SLACK_ALLOWED_CHANNEL_IDS` | Yes | Comma-separated channel IDs the bot may process. |
-| `CURSOR_MODEL` | No | Model ID passed to `cursor agent --model`. Leave it blank to use the CLI account default. List models with `cursor agent models`. |
+| `CURSOR_MODEL` | No | Model ID passed to `cursor agent --model`. Defaults to `composer-2.5`. Set `auto` for the CLI account default. List models with `cursor agent models`. |
 | `CURSOR_SYSTEM_PROMPT` | No | Instructions sent as the first prompt of each new chat. The bot ignores that turn's reply. Later Slack messages continue the same chat. |
 
 Set at least one ID in `SLACK_ALLOWED_USER_IDS` or `SLACK_ALLOWED_BOT_IDS`. The bot ignores every other sender. It also ignores channels that are not listed, except for a direct message with the bot.
